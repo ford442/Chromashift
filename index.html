@@ -10,11 +10,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
-      * {
-        margin: 0;
-        padding: 0;
-        box-sizing: border-box;
-      }
+      /* No margin/padding reset here: Tailwind's preflight already does it
+         inside @layer base. An unlayered reset beats every layered spacing
+         utility (#270); src/indexHtmlReset.test.ts guards against it. */
       
       html {
         scroll-behavior: smooth;

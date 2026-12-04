@@ -54,6 +54,10 @@
   --glass-blur: blur(12px);
 }
 
+/* Everything below is in @layer components so Tailwind utilities (in
+   @layer utilities) win over these classes and element rules (#270). */
+@layer components {
+
 /* --------------------------------------------
    Glass Morphism Utility Classes
    -------------------------------------------- */
@@ -505,3 +509,4 @@ input[type="range"].gold-filled::-webkit-slider-thumb {
 .kiosk-mode #chromashift-container {
   cursor: none;
 }
+} /* @layer components */
