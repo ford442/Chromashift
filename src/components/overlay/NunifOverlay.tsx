@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { CollapsibleSection } from './CollapsibleSection';
 import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { ExportPanel } from './ExportPanel';
@@ -29,6 +29,11 @@ import {
 export const NunifOverlay = memo(function NunifOverlay(props: OverlayProps) {
   useRenderCount('NunifOverlay');
   const { sections, toggleSection } = useOverlaySections();
+  // #270: the panel must be collapsible; on phones it starts collapsed so the
+  // canvas is visible.
+  const [collapsed, setCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia?.('(max-width: 640px)').matches === true,
+  );
 
   // One narrowed prop slice per panel. `memo` compares a panel's props
   // shallowly, so narrowing is what makes the wrappers bite: `TracerPanel`
@@ -46,17 +51,38 @@ export const NunifOverlay = memo(function NunifOverlay(props: OverlayProps) {
   const presetsProps = selectPresetsPanelProps(props);
   const viewportProps = selectViewportPanelProps(props);
 
+  const toggle = (
+    <button
+      type="button"
+      onClick={() => setCollapsed((c) => !c)}
+      aria-expanded={!collapsed}
+      aria-controls="nunif-controls-panel"
+      aria-label={collapsed ? 'Show controls' : 'Hide controls'}
+      title={collapsed ? 'Show controls' : 'Hide controls'}
+      className="min-w-8 min-h-8 px-2 rounded bg-zinc-800 hover:bg-zinc-700 border border-amber-500/30 text-amber-300 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+    >
+      {collapsed ? '☰' : '«'}
+    </button>
+  );
+
+  if (collapsed) {
+    return <div className="fixed left-2 top-2 z-50">{toggle}</div>;
+  }
+
   return (
-    <div className="fixed left-0 top-1/2 -translate-y-1/2 z-50 w-96 bg-zinc-950/95 backdrop-blur-xl border-r border-amber-500/20 text-white p-4 select-none overflow-y-auto max-h-[95vh] rounded-r-xl shadow-[0_0_60px_rgba(0,0,0,0.8),0_0_30px_rgba(245,158,11,0.15)] space-y-4">
+    <div id="nunif-controls-panel" className="fixed left-0 top-1/2 -translate-y-1/2 z-50 w-[min(24rem,100vw)] bg-zinc-950/95 backdrop-blur-xl border-r border-amber-500/20 text-white p-4 select-none overflow-y-auto max-h-[95vh] rounded-r-xl shadow-[0_0_60px_rgba(0,0,0,0.8),0_0_30px_rgba(245,158,11,0.15)] space-y-4">
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-mono font-bold tracking-widest text-amber-300 uppercase drop-shadow-[0_0_6px_rgba(251,191,36,0.6)]">
           ✨ NUNIF Controls
         </span>
         <div className="flex gap-2">
+          {toggle}
           <button
             type="button"
             onClick={() => props.onAutoPlayToggle(!props.isAutoPlayActive)}
-            className={`text-xs px-2 py-0.5 rounded transition-all ${
+            aria-label={props.isAutoPlayActive ? 'Pause autoplay' : 'Start autoplay'}
+            title={props.isAutoPlayActive ? 'Pause autoplay' : 'Start autoplay'}
+            className={`min-w-8 min-h-8 text-xs px-2 py-0.5 rounded transition-all ${
               props.isAutoPlayActive
                 ? 'bg-amber-600 hover:bg-amber-500 text-white shadow-[0_0_12px_rgba(245,158,11,0.5)] scale-105'
                 : 'bg-zinc-800 hover:bg-zinc-700 border border-amber-500/30'
@@ -67,7 +93,9 @@ export const NunifOverlay = memo(function NunifOverlay(props: OverlayProps) {
           <button
             type="button"
             onClick={props.onReset}
-            className="text-xs px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-amber-500/30 transition-all hover:shadow-[0_0_12px_rgba(245,158,11,0.3)]"
+            aria-label="Reset settings"
+            title="Reset settings"
+            className="min-w-8 min-h-8 text-xs px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-amber-500/30 transition-all hover:shadow-[0_0_12px_rgba(245,158,11,0.3)]"
           >
             ⟲
           </button>
