@@ -7,6 +7,8 @@ import { listLocalImages } from '../engine/library/LocalLibrary';
 import { createIndexedDbManifestStore, fetchCorpusManifest } from '../engine/library/corpusManifest';
 import { passGraphSelection } from '../engine/graph';
 import type { RenderHost } from '../engine/render/RenderHost';
+import { describeCorpusFailure, describeImageFailure } from '../engine/loadFailure';
+import { loadStatus, registerLoadRetry } from '../engine/loadStatus';
 
 export interface UseAppWebGPUInitProps {
   mainCanvasRef: RefObject<HTMLCanvasElement | null>;
@@ -127,16 +129,20 @@ export function useAppWebGPUInit({
   ): Promise<void> => {
     const host = renderHostRef.current;
     const bailIfCancelled = (): boolean => isCancelled(cancelToken, signal);
+    // Why the last `upload` failed, for the message beside the image.
+    let lastUploadError: unknown = null;
     const upload = async (url: string): Promise<boolean> => {
       try {
         await host.loadSource({ url, keep: [url] });
         return true;
       } catch (error) {
+        lastUploadError = error;
         if (!bailIfCancelled()) console.warn('Failed to load source image:', url, error);
         return false;
       }
     };
 
+    loadStatus.corpusLoading();
     try {
       // Revalidated against an IndexedDB copy, so a repeat visit answers 304
       // instead of re-downloading and re-parsing ~360 kB before the first frame.
@@ -157,6 +163,7 @@ export function useAppWebGPUInit({
 
       const entries = [...list, ...localEntries];
       setImageList(entries);
+      loadStatus.corpusReady();
 
       const urlParams = new URLSearchParams(window.location.search);
       const imgUrl = urlParams.get('img') || urlParams.get('image') || urlParams.get('url');
@@ -178,7 +185,7 @@ export function useAppWebGPUInit({
           }
           return;
         }
-        setSpecificImageError(`Failed to load image: ${specificUrl}`);
+        setSpecificImageError(describeImageFailure(lastUploadError, specificUrl));
       }
       if (entries.length > 0) {
         await upload(entries[0]!.url);
@@ -188,6 +195,8 @@ export function useAppWebGPUInit({
     } catch (e) {
       if (isAbortError(e) || isCancelled(cancelToken, signal)) return;
       console.warn('Could not load image list:', e);
+      // Shown in the stage with a Retry, not just logged (#270).
+      loadStatus.corpusFailed(describeCorpusFailure(e));
     }
   }, [
     renderHostRef,
@@ -205,11 +214,13 @@ export function useAppWebGPUInit({
   ): Promise<void> => {
     // A hard-failed WebGPU boot must not report gpuReady: there is no renderer,
     // and WebGL is never started in-place.
+    loadStatus.rendererStarting();
     const booted = await bootstrapGpu(cancelToken, signal, false);
     if (!booted || isCancelled(cancelToken, signal)) return;
     await loadInitialCorpus(cancelToken, signal);
     if (isCancelled(cancelToken, signal)) return;
     setGpuReady(true);
+    loadStatus.rendererReady();
   }, [bootstrapGpu, loadInitialCorpus, setGpuReady]);
 
   const retryGpuBootstrap = useCallback(async (): Promise<void> => {
@@ -227,11 +238,13 @@ export function useAppWebGPUInit({
     setGpuReady(false);
     setGpuError(null);
     setIsGpuRetrying(true);
+    loadStatus.rendererStarting();
 
     try {
       const booted = await bootstrapGpu(cancelToken, abortController.signal, true);
       if (!booted || isCancelled(cancelToken, abortController.signal)) return;
       setGpuReady(true);
+      loadStatus.rendererReady();
     } catch (e) {
       if (isCancelled(cancelToken, abortController.signal) || isAbortError(e)) return;
       setGpuError(toBootstrapRuntimeError(e));
@@ -262,6 +275,23 @@ export function useAppWebGPUInit({
 
   const initRef = useRef(init);
   initRef.current = init;
+
+  // "Retry" on the image-list failure notice: load the list again on the
+  // running renderer. The page-lifetime boot below is not repeated.
+  const loadInitialCorpusRef = useRef(loadInitialCorpus);
+  loadInitialCorpusRef.current = loadInitialCorpus;
+  useEffect(() => {
+    let controller: AbortController | null = null;
+    const unregister = registerLoadRetry('corpus', () => {
+      controller?.abort();
+      controller = new AbortController();
+      void loadInitialCorpusRef.current({ cancelled: false }, controller.signal);
+    });
+    return () => {
+      controller?.abort();
+      unregister();
+    };
+  }, []);
 
   useEffect(() => {
     const fatal = getGpuFatalError();

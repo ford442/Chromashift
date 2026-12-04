@@ -23,7 +23,8 @@ test.describe('corpus images', () => {
     // The session starts on a random image, so move relative to wherever it is.
     const forward = first.index < first.total;
     const nextIndex = forward ? first.index + 1 : first.index - 1;
-    await domClick(page.getByRole('button', { name: forward ? '▶' : '◀', exact: true }));
+    // By accessible name (#270 named the glyph buttons; `▶` alone was no name at all).
+    await domClick(page.getByRole('button', { name: forward ? 'Next image' : 'Previous image', exact: true }));
     await expect(position(page)).toHaveText(`${nextIndex} / ${first.total}`);
     await expect
       .poll(async () => {
@@ -32,14 +33,14 @@ test.describe('corpus images', () => {
       }, { message: 'the neighbouring image replaces the frame', timeout: 30_000 })
       .toBe(true);
 
-    await domClick(page.getByRole('button', { name: forward ? '◀' : '▶', exact: true }));
+    await domClick(page.getByRole('button', { name: forward ? 'Previous image' : 'Next image', exact: true }));
     await expect(position(page)).toHaveText(`${first.index} / ${first.total}`);
     await expectDrawing(page, renderer);
 
     // Random: a different index, with a drawn frame (retry the 1-in-N draw of the same one).
     let landed = first.index;
     for (let attempt = 0; attempt < 4 && landed === first.index; attempt += 1) {
-      await domClick(page.getByTitle('Random image'));
+      await domClick(page.getByRole('button', { name: 'Random image', exact: true }));
       await page.waitForTimeout(300);
       landed = (await readPosition(page)).index;
     }

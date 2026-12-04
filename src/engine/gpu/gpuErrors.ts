@@ -39,6 +39,15 @@ export function resetGpuFatalForTests(): void {
   uncapturedErrors = 0;
 }
 
+/**
+ * Does this error stop rendering? A refused pipeline does not (the session keeps
+ * drawing without that view; the page's `Notices` row shows it); everything else — no adapter,
+ * a lost device or context, a failed boot — leaves nothing to draw with.
+ */
+export function isFatalGpuError(error: GpuRuntimeError | null): error is GpuRuntimeError {
+  return error !== null && error.kind !== 'pipeline';
+}
+
 /** D3D12 queue create OOM and similar — further requestDevice attempts make it worse. */
 export function isFatalGpuDeviceRequestError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);

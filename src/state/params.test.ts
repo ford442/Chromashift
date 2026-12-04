@@ -128,9 +128,9 @@ describe('ParamSpec', () => {
   });
 
   it('gives sliders their bounds, stopping an angle one step short of the wrap', () => {
-    expect(sliderProps('tracers.aboveDuration')).toEqual({ min: 0, max: 5000, step: 100 });
-    expect(sliderProps('layers.angles.0')).toEqual({ min: 0, max: 359, step: 1 });
-    expect(sliderProps('engine.fps')).toEqual({ min: 1, max: 60, step: 1 });
+    expect(sliderProps('tracers.aboveDuration')).toEqual({ min: 0, max: 5000, step: 100, 'aria-label': 'Tracer above duration' });
+    expect(sliderProps('layers.angles.0')).toEqual({ min: 0, max: 359, step: 1, 'aria-label': 'Layer 0 angle' });
+    expect(sliderProps('engine.fps')).toEqual({ min: 1, max: 60, step: 1, 'aria-label': expect.any(String) });
   });
 });
 

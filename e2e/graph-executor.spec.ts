@@ -14,7 +14,12 @@ import {
   type CanvasFrame,
 } from './helpers/gpuCanvasReadback';
 import { STRUCTURED_FIXTURE_PNG } from './helpers/structuredFixture';
-import { UPDATING_FRAME_GOLDENS, readFrameGolden, writeFrameGolden } from './helpers/framePng';
+import {
+  UPDATING_FRAME_GOLDENS,
+  hideChromeForFrameGoldens,
+  readFrameGolden,
+  writeFrameGolden,
+} from './helpers/framePng';
 
 /**
  * Pass-graph **executor** (docs/PASS_GRAPH.md).
@@ -141,6 +146,7 @@ async function openScene(page: Page, target: string): Promise<void> {
   await stubMinimalCorpus(page);
   await stubStructuredFixture(page);
   await setE2eViewport(page);
+  await hideChromeForFrameGoldens(page);
   await page.goto(target);
   await waitForWebGPU(page);
   await page.waitForTimeout(SETTLE_MS);

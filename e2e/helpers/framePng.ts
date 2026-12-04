@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
+import type { Page } from '@playwright/test';
 import type { CanvasFrame } from './gpuCanvasReadback';
 
 /**
@@ -22,6 +23,37 @@ const FRAME_GOLDEN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '__
  * pixels, and say so in the commit.
  */
 export const UPDATING_FRAME_GOLDENS = process.env.UPDATE_FRAME_GOLDENS === '1';
+
+/**
+ * Give the canvas the whole window, as it had before the page grew a layout (#270).
+ *
+ * A frame golden pins the renderer's output at a canvas size, and the canvas is
+ * fitted to the stage cell between the control panel and the bars. With the
+ * chrome in the layout that size follows the chrome's height, so a design tweak
+ * to a bar would resize every golden. The goldens test the renderer, not the
+ * chrome (`layout-audit.spec.ts` tests that), so these specs take the chrome out
+ * of the grid: its tracks collapse and the stage is the window, which is the
+ * canvas the goldens were captured at. Call before `page.goto`.
+ */
+export async function hideChromeForFrameGoldens(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const style = document.createElement('style');
+    style.textContent =
+      '[data-region="panel"],[data-region="banner"],[data-region="topbar"],[data-region="bottombar"],[data-region="previews"]{display:none !important}';
+    // An init script runs before the document has an element to attach to.
+    const attach = () => {
+      if (!document.documentElement) return false;
+      document.documentElement.appendChild(style);
+      return true;
+    };
+    if (!attach()) {
+      const observer = new MutationObserver(() => {
+        if (attach()) observer.disconnect();
+      });
+      observer.observe(document, { childList: true });
+    }
+  });
+}
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 

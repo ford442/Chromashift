@@ -71,7 +71,9 @@ src/
 ├── App.tsx                   # Root component — wires all hooks below, renders <AppUI>
 ├── index.css                 # @import "tailwindcss" + extensive gold/glass custom CSS
 ├── components/
-│   ├── AppUI.tsx              # Presentational root: canvas, previews, ImageStrip, overlay
+│   ├── AppUI.tsx              # Presentational root: the layout grid (see *Page layout*), owns `controlsCollapsed`
+│   ├── ChromeShell.tsx, PreviewStrip.tsx, ControlsToggle.tsx, chromeLayout.ts  # top/bottom bars, previews, panel toggle, the collapse breakpoint
+│   ├── Notices.tsx, GpuErrorOverlay.tsx, LoadStatusNotice.tsx  # the banner row, the fatal-GPU modal, the loading/failed notice in the stage
 │   ├── ImageStrip.tsx         # Bottom toolbar: browser toggle + live-source controls
 │   ├── CorpusBrowser.tsx      # Virtualized, searchable corpus panel (LOCAL/REMOTE badges)
 │   ├── RotaryKnob.tsx         # Reusable rotation-angle dial control
@@ -144,7 +146,7 @@ src/
     │   ├── TextureManager.ts     # Image fetch, ImageBitmap → GPUTexture, URL cache, evictExcept()
     │   ├── MotionFieldPass.ts    # WebGPU motion field (borrows the shared chore backend); halfFloat.ts packs its upload
     │   ├── WebGPUPipelines.ts, TracerInspectPass.ts, GpuReadback.ts  # inspect views + readback (they read the graph's outputs)
-    │   ├── StationaryPreviewRenderer.ts  # Isolated 128×128 side-preview thumbnails at preset angles
+    │   ├── StationaryPreviewRenderer.ts  # Isolated 256×256 side-preview thumbnails at preset angles (`STATIONARY_PREVIEW_SIZE`, drawn 1:1 on the Preview strip’s canvases)
     │   └── bindGroups.ts, GpuTimestampProfiler.ts  # identity-keyed bind-group slots; WebGPU perf HUD
     ├── webgl/                # WebGL2 diagnostic / XR renderer — draws the pass graph (graph/exec/WebGLGraphExecutor.ts)
     │   ├── WebGLRenderer.ts, WebGLDebugPasses.ts, WebGLReadback.ts,
@@ -427,6 +429,73 @@ The floating **Original / Separated / Tracer** thumbnails (`PreviewStrip.tsx`) a
 Full spec: **[docs/PREVIEW_VIEWS.md](docs/PREVIEW_VIEWS.md)**. Compare layouts:
 **[docs/COMPARE_VIEWS.md](docs/COMPARE_VIEWS.md)**.
 
+The tiles sit in a row of their own (under the stage in portrait or a narrow window, in a rail
+beside it in landscape) — never over the canvas (#270, *Page layout*). Their canvases are
+`STATIONARY_PREVIEW_SIZE` (256) square and drawn 1:1; CSS scales them to the tile. The WebGL
+backend refreshes Separated and Tracer only while paused, so while it plays those tiles carry an
+"Updates while paused" chip.
+
+### Page layout, responsive chrome & load states (#270)
+
+`#chromashift-container` is one CSS grid, not a canvas with chrome floating over it:
+columns `panel | stage | preview rail`, rows `banner · top bar · stage · previews · bottom bar`
+(`AppUI.tsx`). Empty `auto` tracks collapse, so kiosk mode (no chrome) leaves the stage the whole
+window. The WebGL canvas and the WebGPU swapchain are sized to the **stage** cell
+(`useCanvasResize`), not the window. Regions carry `data-region` (`panel`, `banner`, `topbar`,
+`stage`, `previews`, `bottombar`) — the layout audit keys on them.
+
+- **Breakpoints** are Tailwind's `sm` (40rem) plus two custom variants in `index.css`: `rail`
+  (`landscape and width >= 40rem` — the previews move to a side rail) and `short` (`height < 32rem`
+  — a landscape phone: compact banner). `--preview-tile` derives the rail tile size from the height.
+- **Control panel** (`overlay/NunifOverlay.tsx`): a grid item at `sm`+, a full-height drawer below
+  it (`max-sm:fixed`, and the chrome behind it is `max-sm:invisible`, so it cannot be tabbed to).
+  It starts collapsed on `(width < 40rem), (height < 32rem)` (`chromeLayout.ts`), so a phone opens
+  on the whole canvas. `ControlsToggle` is a native `<button>` (mouse, touch, Enter/Space) with
+  `aria-expanded`/`aria-controls`; it lives in the panel header when open and the top bar when
+  collapsed, and focus follows it across that move.
+- **Target size and names**: every control is at least 24×24 CSS px (WCAG 2.2 AA 2.5.8) — a
+  `@layer base` floor at the end of `index.css`, sliders with a 1.5rem hit area over a thin track —
+  and has an accessible name (`sliderProps()` returns `aria-label`; icon buttons carry `aria-label`).
+- **Telemetry is opt-in**: the CPU-ms / collision badge mounts only with Diagnostics → HUD on.
+- **Load states** (`engine/loadStatus.ts`): an external store (like `telemetryStore`) the loading
+  hooks write and the leaf `LoadStatusNotice` reads — renderer starting, image list loading or failed,
+  current image slow (> 700 ms) or failed. A failure is a `role="alert"` card with **Retry** (a handler
+  the hook registers with `registerLoadRetry`, so no callback goes through props) and, for an image,
+  **Try another image**. Messages come from `engine/loadFailure.ts` (HTTP status, host, "not
+  reachable", "not valid", never a raw `blob:` URL). Non-blocking notices (a refused pipeline, a bad
+  `?img=`, a dropped non-image, files that could not be stored) go in the `Notices` banner row with
+  Dismiss; the field behind them is `media.specificError`. A click on **Upscale Source** before
+  the renderer is ready, and a file picked before it, answer "The renderer is not ready yet" rather
+  than doing nothing. An upscale job that throws keeps its message in the Upscale panel
+  (`upscaleError`, `role="alert"`) through `describeUpscaleFailure` — an unconfigured model base, a
+  model host's HTTP status, a worker that did not start or a network failure each get a sentence a
+  visitor can act on; an unrecognised error keeps its own text.
+- **Fatal GPU errors** (no adapter, device or context lost, failed boot — `isFatalGpuError`) are the
+  `GpuErrorOverlay` modal (`role="alertdialog"`, focus moved into it) and `AppUI` makes the rest of
+  the page `inert` behind it; a refused pipeline is only a notice.
+- **Keyboard**: DOM order is tab order, so `AppUI` renders the panel, the banner row, the stage,
+  the bars and the previews in reading order. The global Space = pause shortcut skips a focused
+  button, link or summary (`hooks/keyboardTargets.ts`) — it used to `preventDefault()` there and
+  so blocked Space on every button.
+- **Canvas resolution**: the backing store is the canvas's CSS size × `devicePixelRatio`
+  (`useCanvasResize`), verified at DPR 1 and 2 by `e2e/canvas-dpr.spec.ts`. There is no cap, on
+  purpose: the canvas is square-fitted to the stage and no taller than 0.95 × the window, so the
+  largest side is `0.95 × innerHeight × DPR` — it takes a window taller than ~8600 device pixels
+  to pass an 8192 `maxTextureDimension2D`.
+- **Metadata**: `index.html` carries a description, Open Graph and Twitter tags; the preview is
+  `public/social-preview.png` (1200×630, a capture of the app's output), at the production URL —
+  `src/indexHtmlMeta.test.ts` guards the set. The Playfair Display webfont still loads from the
+  Google Fonts CDN (`display=swap`, serif fallback, so text shows at once); self-hosting it
+  (`@fontsource/playfair-display`) would remove that third-party request.
+- **Frame goldens** (`e2e/__golden__`) pin the renderer at a canvas size, and the canvas follows
+  the chrome, so the specs that read them call `hideChromeForFrameGoldens` (collapses the chrome's
+  grid tracks; the stage is the window, the size the goldens were captured at). The layout has its
+  own audit; the goldens stay about the renderer.
+- **Evidence**: `e2e/layout-audit.spec.ts` (six viewports × the panel open and closed × every renderer
+  session: no hidden or overlapping control, no clipped text, no horizontal scroll, ≥ 24 px, named)
+  using `e2e/helpers/layoutAudit.ts`; `e2e/load-states.spec.ts` (each state of the issue's list, with
+  `STATES_OUT=<dir>` writing screenshots). `LAYOUT_AUDIT_OUT=<dir>` does the same for the audit.
+
 ### Video Export
 
 `src/engine/videoExport/` renders offline frames (independent of the live canvas/animation loop) to produce a WebM or MP4 export at a configurable duration, FPS, resolution scale, and pass mode (composite/tracers/layers). Prefers WebCodecs + mediabunny when available; falls back to MediaRecorder. Driven by `useVideoExport.ts` + `ExportPanel.tsx`. See `docs/VIDEO_EXPORT.md`.
@@ -614,7 +683,7 @@ Chromashift has three test tiers. CI runs them on every push/PR: `.github/workfl
 |------|---------|-------|
 | **Vitest** | `npm test` | Unit tests in `src/**/*.test.ts` — math (`decay`, `rotation`, `bandClassification`), state (`serializeSettings`, `settingsSchema`, a `fast-check` property test over `deserializeSettings`, `presetUrl`), engine (`blendModes`, `adapter` / `canvasConfig` / `gpuErrors` / `gpuOptions` (GPU bootstrap), `render/` (`transport`, `RenderHost` over a scripted worker, `RenderService` on fake deps), `goldenMask`, `kioskMode`, `compareViews`, `GpuTimestampProfiler`, `colorProfile`, `colorProfileLibrary`, `buildRendererState`, video export, reactive modulation) |
 | **Vitest (DOM)** | `npm test` | `src/**/*.dom.test.tsx` only, on happy-dom through React Testing Library (vitest project `dom`; everything else stays on the `node` project, so an engine test cannot lean on a DOM by accident). `src/test/renderAppHook.tsx` renders a hook under the real ref bundle and store, so a test drives it with real actions and reads real state back. Per-frame hooks are stepped deterministically with the frame clock's offline mode (`frameClockRef.current.enterOffline()` + `step(dt)`). Covered: `useAnimationLoop` (through an in-process `RenderHost`, the main transport, booted on a fake orchestrator), `useReactiveInput` (mic and MIDI classes faked), `useKioskMode`, `usePresets`. `npm run test:coverage` adds a v8 coverage report |
-| **Playwright** | `npm run test:e2e` | E2E specs under `e2e/`. **`chromium` project** (`npm run test:e2e:webgl`): WebGL smoke (`smoke.spec.ts`), preset URL hydration (`preset-url.spec.ts`), kiosk (`kiosk.spec.ts`), viewport transforms (`viewport-transforms.spec.ts`), colour profiles (`color-profiles.spec.ts`), corpus browser windowing/search/manifest caching (`corpus-browser.spec.ts`), WebGPU hard-fail policy (`webgpu-hard-fail.spec.ts`), the WASM engine loading on the page and in both workers (`wasm-engine.spec.ts`, `window.wasmEngineState` / `wasmEngineWorkers`). **`chromium-webgpu` project** (`npm run test:e2e:webgpu`, `--enable-unsafe-webgpu`): WebGPU smoke (`webgpu-smoke.spec.ts`), compare dual/swipe/quad (`compare-*.spec.ts`), v2 compare preset URL (`preset-compare.spec.ts`), export readback on a forced `bgra8unorm` canvas (`webgpu-bgra-export.spec.ts`; run with `--workers=1`), **Retry GPU** after a simulated loss on both render transports (`webgpu-device-loss.spec.ts`), the render transport — its choice, the Diagnostics readout, a stalled main thread dropping no worker frames (`render-transport.spec.ts`) — and the same video file from both transports (`video-export-transport.spec.ts`); `frame-clock.spec.ts` and `render-churn.spec.ts` run here on both WebGPU transports and in `chromium` on WebGL. **`firefox` / `webkit` projects** (`npm run test:e2e:browsers`): `webgpu-smoke.spec.ts` + `graph-executor.spec.ts` on each browser's own WebGPU. A test skips only when the build has no `navigator.gpu` (`webgpuProbe.stage`), and the SwiftShader frame goldens become a content check. Opt-in screenshot specs: `opacity-test.spec.ts`, `renderer-parity.spec.ts` (`RECORD_SCREENSHOTS=1`). Install browsers once: `npx playwright install --with-deps chromium` |
+| **Playwright** | `npm run test:e2e` | E2E specs under `e2e/`. **`chromium` project** (`npm run test:e2e:webgl`): WebGL smoke (`smoke.spec.ts`), preset URL hydration (`preset-url.spec.ts`), kiosk (`kiosk.spec.ts`), viewport transforms (`viewport-transforms.spec.ts`), colour profiles (`color-profiles.spec.ts`), corpus browser windowing/search/manifest caching (`corpus-browser.spec.ts`), the layout audit at six viewports (`layout-audit.spec.ts`; also run in `chromium-webgpu`), the load / error states (`load-states.spec.ts`), the panel's collapse and telemetry opt-in (`chrome-controls.spec.ts`), canvas resolution at DPR 1 and 2 (`canvas-dpr.spec.ts`; also in `chromium-webgpu`), WebGPU hard-fail policy (`webgpu-hard-fail.spec.ts`), the WASM engine loading on the page and in both workers (`wasm-engine.spec.ts`, `window.wasmEngineState` / `wasmEngineWorkers`). **`chromium-webgpu` project** (`npm run test:e2e:webgpu`, `--enable-unsafe-webgpu`): WebGPU smoke (`webgpu-smoke.spec.ts`), compare dual/swipe/quad (`compare-*.spec.ts`), v2 compare preset URL (`preset-compare.spec.ts`), export readback on a forced `bgra8unorm` canvas (`webgpu-bgra-export.spec.ts`; run with `--workers=1`), **Retry GPU** after a simulated loss on both render transports (`webgpu-device-loss.spec.ts`), the render transport — its choice, the Diagnostics readout, a stalled main thread dropping no worker frames (`render-transport.spec.ts`) — and the same video file from both transports (`video-export-transport.spec.ts`); `frame-clock.spec.ts` and `render-churn.spec.ts` run here on both WebGPU transports and in `chromium` on WebGL. **`firefox` / `webkit` projects** (`npm run test:e2e:browsers`): `webgpu-smoke.spec.ts` + `graph-executor.spec.ts` on each browser's own WebGPU. A test skips only when the build has no `navigator.gpu` (`webgpuProbe.stage`), and the SwiftShader frame goldens become a content check. Opt-in screenshot specs: `opacity-test.spec.ts`, `renderer-parity.spec.ts` (`RECORD_SCREENSHOTS=1`). Install browsers once: `npx playwright install --with-deps chromium` |
 | **Release smoke** | `npm run release:smoke -- [<base-url>]` | `e2e/release/` under `playwright.release.config.ts` (projects `release-webgpu`, `release-webgl`, opt-in `release-upscale`): every core flow against `vite preview` or **any deployed URL** (no server for a remote one), behind a gate that fails on any console error, page error, failed request, HTTP >= 400, redirect or wrong Content-Type, with per-scenario allowlist entries that need a reason; asserts the live `version.json` is the expected clean SHA. `npm run release:report` turns a run into the State of the App report. See [docs/RELEASE_SMOKE.md](docs/RELEASE_SMOKE.md) |
 | **Vitest (GPU)** | `npm run test:gpu` | `src/**/*.gpu.test.ts` (vitest project `gpu`, opt-in via `CHROMASHIFT_GPU_TESTS=1`, so `npm test` needs no Vulkan): the real renderer in Node on Dawn's `webgpu` package. The **canonical pixel goldens** (`src/headless/__golden__/`: the default graph at 1/3/7/10 layers and every starter / shape preset, pixelmatch at the E2E tolerance) and the browser's `e2e/__golden__` frames reproduced byte-for-byte, both on Playwright Chromium's SwiftShader Vulkan; a boot-and-draw check on the system driver (lavapipe on CI). See `docs/HEADLESS.md` |
 | **C++ host** | `npm run test:cpp` | `cpp/tests/test_engine.cpp` via `g++` — band ladder vs the original linear scan, bulk-kernel/single-pixel parity, luminance, decay and motion-flow math against the engine's scalar path; no Emscripten required |

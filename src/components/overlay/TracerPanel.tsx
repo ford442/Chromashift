@@ -239,6 +239,7 @@ export const TracerPanel = memo(function TracerPanel({
         <div className="space-y-1 mt-1">
           <span className="text-xs text-amber-400/80 font-mono text-[10px]">Main View:</span>
           <select
+            aria-label="Main view"
             value={mainViewMode}
             onChange={(e) => onMainViewModeChange(Number(e.target.value))}
             className="w-full text-xs px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-amber-500/30 text-white"
@@ -261,6 +262,7 @@ export const TracerPanel = memo(function TracerPanel({
           <div className="space-y-1 mt-1">
             <span className="text-xs text-amber-400/80 font-mono text-[10px]">Blend Overlay:</span>
             <select
+              aria-label="Blend overlay image"
               value={overlayImageSource}
               onChange={(e) => onOverlayImageSourceChange(e.target.value as OverlayImageSource)}
               className="w-full text-[10px] px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-cyan-500/30 text-cyan-100"
@@ -273,6 +275,7 @@ export const TracerPanel = memo(function TracerPanel({
           </div>
           <div className="grid grid-cols-2 gap-2 mt-1">
             <select
+              aria-label="Blend overlay mode"
               value={referenceBlendMode}
               onChange={(e) => onReferenceBlendModeChange(e.target.value as ReferenceBlendMode)}
               className="text-[10px] px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-cyan-500/30 text-cyan-100"

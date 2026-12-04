@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChromashiftRefs, ChromashiftStore } from './useChromashiftStore';
 import { drawOriginalPreview, previewSizeOf } from './sourcePreview';
+import { describeImageFailure, hostOf } from '../engine/loadFailure';
+import { loadStatus, registerLoadRetry } from '../engine/loadStatus';
 
 interface ImagePlaybackOptions {
   refs: ChromashiftRefs;
@@ -24,13 +26,36 @@ export function useImagePlayback({
     capturePreviewAfterRender,
   } = refs;
 
+  // "Retry" on the image failure notice: the load effect below depends on the
+  // current index, which a retry does not change, so it also depends on this.
+  const [retryNonce, setRetryNonce] = useState(0);
   useEffect(() => {
+    const unregisterRetry = registerLoadRetry('image', () => setRetryNonce((n) => n + 1));
+    // "Try another image": any entry but the one that failed.
+    const unregisterOther = registerLoadRetry('other-image', () => {
+      const count = refs.imageListRef.current.length;
+      if (count < 2) return;
+      const current = refs.currentImageIndexRef.current;
+      selectSourceIndex((current + 1 + Math.floor(Math.random() * (count - 1))) % count);
+    });
+    return () => {
+      unregisterRetry();
+      unregisterOther();
+    };
+  }, [refs, selectSourceIndex]);
+
+  useEffect(() => {
+    // A live source replaces the image: nothing to wait on or report.
+    if (media.liveSource.active) loadStatus.imageReady();
     if (!engine.gpuReady || media.imageList.length === 0 || media.liveSource.active) return;
     const activeImage = media.imageList[media.currentIndex];
     if (!activeImage) return;
     const url = activeImage.url;
     const gen = ++loadGenRef.current;
     const host = renderHostRef.current;
+    // What the notice calls this image: its label, else where it comes from.
+    const name = activeImage.label ?? hostOf(url) ?? 'image';
+    loadStatus.imageLoading(name);
     clearClassificationMask();
     host.clearPersistence(['quad-c']);
 
@@ -45,6 +70,7 @@ export function useImagePlayback({
         loaded.preview?.close();
         return;
       }
+      loadStatus.imageReady();
       capturePreviewAfterRender.current = true;
       if (loaded.height > 0) actions.setImageAspect(loaded.width / loaded.height);
       drawOriginalPreview(previewOriginalRef.current, loaded.preview);
@@ -57,8 +83,13 @@ export function useImagePlayback({
           if (gen === loadGenRef.current) actions.setAvgLuminance(128);
         },
       );
-    }).catch((e) => console.warn('Failed to load texture:', url, e));
+    }).catch((e: unknown) => {
+      console.warn('Failed to load texture:', url, e);
+      // A newer selection owns the notice; only the current load reports.
+      if (gen === loadGenRef.current) loadStatus.imageFailed(name, describeImageFailure(e, url));
+    });
   }, [
+    retryNonce,
     engine.gpuReady,
     media.imageList,
     media.currentIndex,

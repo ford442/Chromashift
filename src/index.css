@@ -1,5 +1,24 @@
 @import "tailwindcss";
 
+/* The preview thumbnails sit in a rail beside the stage when there is room for
+   one — landscape, at least `sm` wide — and in a row under it otherwise (#270).
+   40rem is Tailwind's `sm`, so this agrees with the `sm:` / `max-sm:` classes
+   that decide where the control panel goes. */
+/* A window shorter than 32rem — a phone on its side — where every row of chrome
+   costs a visible slice of the canvas. Same 32rem as the control panel's
+   collapsed-by-default query in components/chromeLayout.ts. */
+@custom-variant short {
+  @media (height < 32rem) {
+    @slot;
+  }
+}
+
+@custom-variant rail {
+  @media (orientation: landscape) and (width >= 40rem) {
+    @slot;
+  }
+}
+
 /* ============================================
    CHROMASHIFT - Gold & Glass Theme
    ============================================ */
@@ -8,6 +27,11 @@
    Gold Color Palette Variables
    -------------------------------------------- */
 :root {
+  /* Side-rail preview tile (PreviewStrip). Three tiles, their captions (one with
+     a second row of buttons) and the gaps must fit the window's height:
+     3 tiles + 152px of chrome. Never below 72px, never above 240px. */
+  --preview-tile: clamp(72px, calc((100dvh - 152px) / 3), 240px);
+
   /* Gold Spectrum */
   --gold-50: #FFFBEB;
   --gold-100: #FEF3C7;
@@ -234,18 +258,21 @@
 /* --------------------------------------------
    Gold-Tinted Range Slider Styling
    -------------------------------------------- */
+/* The <input> is the 24px-high hit area (WCAG 2.2 AA 2.5.8, #270); the visible
+   bar is the 6px track drawn on the pseudo-element, so the slider looks as thin
+   as before. Painting the bar on the input itself (the old rule) is what made a
+   taller input a fatter bar. */
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 6px;
-  background: linear-gradient(90deg, rgba(255, 215, 0, 0.2), rgba(212, 175, 55, 0.2));
-  border-radius: 3px;
+  height: 1.5rem;
+  background: transparent;
   outline: none;
   cursor: pointer;
 }
 
-input[type="range"]::-webkit-slider-track {
+input[type="range"]::-webkit-slider-runnable-track {
   height: 6px;
   background: linear-gradient(90deg, rgba(255, 215, 0, 0.2), rgba(212, 175, 55, 0.2));
   border-radius: 3px;
@@ -254,6 +281,8 @@ input[type="range"]::-webkit-slider-track {
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
+  /* Centre the 18px thumb on the 6px track. */
+  margin-top: -6px;
   width: 18px;
   height: 18px;
   background: linear-gradient(135deg, #FFD700 0%, #D4AF37 50%, #B8860B 100%);
@@ -271,6 +300,11 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 input[type="range"]::-webkit-slider-thumb:active {
   transform: scale(0.95);
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid #FBBF24;
+  outline-offset: 2px;
 }
 
 input[type="range"]::-moz-range-track {
@@ -295,13 +329,23 @@ input[type="range"]::-moz-range-thumb:hover {
   transform: scale(1.15);
 }
 
+input[type="range"]:focus-visible::-moz-range-thumb {
+  outline: 2px solid #FBBF24;
+  outline-offset: 2px;
+}
+
+input[type="range"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 /* Gold-filled range slider variant */
-input[type="range"].gold-filled {
+input[type="range"].gold-filled::-webkit-slider-runnable-track {
   background: linear-gradient(90deg, #B8860B, #D4AF37, #FFD700);
 }
 
-input[type="range"].gold-filled::-webkit-slider-track {
-  background: linear-gradient(90deg, rgba(184, 134, 11, 0.3), rgba(212, 175, 55, 0.3));
+input[type="range"].gold-filled::-moz-range-track {
+  background: linear-gradient(90deg, #B8860B, #D4AF37, #FFD700);
 }
 
 input[type="range"].gold-filled::-webkit-slider-thumb {
@@ -510,3 +554,34 @@ input[type="range"].gold-filled::-webkit-slider-thumb {
   cursor: none;
 }
 } /* @layer components */
+
+/* Every pointer target is at least 24x24 CSS px (WCAG 2.2 AA 2.5.8, #270).
+   Floors, not sizes: a utility can make a control bigger, never smaller, and
+   `e2e/layout-audit.spec.ts` measures every visible control against it. The
+   hidden file inputs the app clicks from a button are `display: none`, so they
+   are not targets. */
+@layer base {
+  button,
+  summary,
+  select,
+  textarea,
+  [role="button"],
+  input:not([type="hidden"]) {
+    min-height: 1.5rem;
+  }
+
+  button,
+  summary,
+  [role="button"],
+  input[type="checkbox"],
+  input[type="radio"] {
+    min-width: 1.5rem;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+}
+

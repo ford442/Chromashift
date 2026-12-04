@@ -325,8 +325,25 @@ export const CorpusBrowser = memo(function CorpusBrowser({
       </div>
       <div ref={attachScroller} className="overflow-x-auto overflow-y-hidden px-4 py-3" data-testid="corpus-scroller">
         {matches.length === 0 ? (
-          <div className="h-[11.5rem] flex items-center text-[11px] font-mono text-amber-200/50">
-            {query ? `No images match “${query}”.` : 'No images loaded yet.'}
+          // An empty result says so and offers the way out (#270), announced to
+          // a screen reader as the list changes under the typing.
+          <div
+            role="status"
+            data-testid="corpus-empty"
+            className="min-h-[11.5rem] flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-amber-200/70"
+          >
+            <span className="min-w-0 break-words">
+              {query ? `No images match “${query}”.` : 'No images loaded yet.'}
+            </span>
+            {query && (
+              <button
+                type="button"
+                onClick={() => handleQueryChange('')}
+                className="min-h-6 rounded border border-amber-400/40 bg-amber-500/20 px-2 text-[11px] text-amber-100 hover:bg-amber-500/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+              >
+                Clear search
+              </button>
+            )}
           </div>
         ) : (
           <VirtualCardRow

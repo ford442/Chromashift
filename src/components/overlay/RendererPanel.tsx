@@ -85,6 +85,7 @@ export const RendererPanel = memo(function RendererPanel({
           <div className="space-y-1">
             <span className="text-xs text-cyan-300/90 font-mono">WebGL debug:</span>
             <select
+              aria-label="WebGL debug view"
               value={webglDebugMode}
               onChange={(event) => onWebglDebugModeChange(Number(event.target.value))}
               className="w-full text-xs px-2 py-1 rounded bg-zinc-800 border border-cyan-500/30 text-cyan-100"
