@@ -728,32 +728,37 @@ lane (`?renderer=webgl`) when WebGPU is unavailable in a headless environment.
 
 ## Deployment Process
 
-A Python script (`deploy.py` at repo root) handles deployment:
+Releases follow **[docs/RELEASE.md](docs/RELEASE.md)** (#272): a `v*` tag runs the Release workflow
+(clean build, GitHub release with `chromashift-<tag>.tar.gz` + `SHA256SUMS`), and the Deploy workflow ships
+those bytes, never a rebuild. `deploy.py` (repo root) does the upload:
 
 ```bash
-npm run build
 pip install -r requirements-deploy.txt
 export DEPLOY_USER=… DEPLOY_KEY=~/.ssh/id_ed25519   # or DEPLOY_PASS for password fallback
-python deploy.py                       # staging (default): clean remote + upload
-python deploy.py --target production   # the live path (release stage 5, #272)
-python deploy.py --dry-run             # preview deletions/uploads only
-python deploy.py --no-clean            # skip remote wipe
+python deploy.py                         # dist/ to staging (default)
+python deploy.py --target production --dist <unpacked release>/dist
+python deploy.py --list | --rollback [<release>] | --dry-run
 ```
 
-- It uses **Paramiko/SFTP** to recursively upload the `dist/` directory.
-- Target server: `1ink.us` (port 22) — override with `DEPLOY_HOST` / `DEPLOY_PORT`.
+- **Paramiko/SFTP** to `1ink.us` (port 22) — override with `DEPLOY_HOST` / `DEPLOY_PORT`.
 - Targets: `staging` → `test.1ink.us/chromashift-staging` (<https://test.1ink.us/chromashift-staging/>, the release gate),
-  `production` → `test.1ink.us/chromashift`. `DEPLOY_REMOTE_DIR` replaces the directory.
+  `production` → `test.1ink.us/chromashift`. `DEPLOY_REMOTE_DIR` replaces the path.
+- **Releases**: the site path is a symlink to `~/chromashift-releases/<target>/<UTC time>-<sha12>/` (outside the web root).
+  A deploy uploads to `<release>.partial` (`index.html` last), renames it, then swaps the symlink with one SFTP
+  `posix-rename`, so every request sees the old release or the new one. The live release and 3 others are kept;
+  `--rollback` repoints the symlink. A site that is still a plain directory is adopted into the store on the first deploy.
+  `tests/test_deploy.py` (CI job `deploy-script`) covers this against a fake SFTP.
 - **Auth**: only from the environment / CI secrets, never a tracked file. `DEPLOY_USER` is required; then SSH key via
   `DEPLOY_KEY` or `SSH_AUTH_SOCK` (preferred), `DEPLOY_PASS` password fallback.
-- **Safety**: missing credentials are refused; `--dry-run` lists changes without mutating remote;
-  default cleans remote before upload (`--no-clean` to skip). The wipe has downtime and keeps no previous copy (#272).
 - **Build stamp**: `dist/version.json` (`{ sha, dirty, builtAt }`, `vite.config.ts`) and `window.chromashiftBuild` say which commit a page is.
-- **`public/.htaccess`** ships in `dist/` (the deploy wipes the directory): `DirectoryIndex index.html`, `Options -Indexes`,
-  the `.wasm`/`.js` MIME types and the COOP/COEP/CORP headers `vite preview` also sends.
-- **CI**: manual [Deploy workflow](.github/workflows/deploy.yml) (`workflow_dispatch`, `target` input, default `staging`) with
-  `DEPLOY_USER` + `DEPLOY_KEY` repository secrets. It refuses to upload unless `dist/version.json` is the run's commit with
-  `dirty: false`, and afterwards checks the live root URL, the live `version.json` and the `.wasm` MIME type.
+- **`public/.htaccess`** ships in `dist/` (each release is a fresh directory): `DirectoryIndex index.html`, `Options -Indexes`,
+  the `.wasm`/`.js` MIME types and the COOP/COEP/CORP headers `vite preview` also sends. It unsets the docroot
+  `.htaccess`'s copies first, or Apache sends each header twice.
+- **CI**: [Release workflow](.github/workflows/release.yml) on `v*` tags; a final tag on a commit with a published RC
+  re-attaches the RC's artifact. Manual [Deploy workflow](.github/workflows/deploy.yml) (`target`, `action` deploy/rollback,
+  `release`) with `DEPLOY_USER` + `DEPLOY_KEY` repository secrets: checks the artifact against `SHA256SUMS` and the tag
+  commit, deploys, runs `verify-deploy.mjs` (root URL, every file's MIME type and bytes, headers, `version.json`) and the
+  release smoke.
 - **Not in `dist/`**: `e2e-fixture.png`, `wasm-benchmark.html`, `wasm-benchmark-core.mjs` live in `public/` for the dev server,
   E2E specs and `bench:wasm`; `vite.config.ts` drops them from the build and `check:dist` enforces it.
 

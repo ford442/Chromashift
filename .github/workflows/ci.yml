@@ -72,6 +72,20 @@ jobs:
       # and validates each one: the WGSL validator Node cannot run otherwise.
       - run: node scripts/validate-shaders.mjs --require-glslang
 
+  deploy-script:
+    name: Deploy script tests (deploy.py)
+    runs-on: ubuntu-24.04
+    needs: [guard]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-deploy.txt
+      # Release, swap, prune and rollback against a fake SFTP on the runner's disk.
+      - run: python -m unittest discover -s tests -p 'test_*.py' -v
+
   unit:
     name: Unit tests
     runs-on: ubuntu-24.04
