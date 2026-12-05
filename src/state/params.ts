@@ -64,11 +64,16 @@ export function paramSpec(path: ParamPath): ParamSpec {
   return { path, ...specFor(path) };
 }
 
-/** Slider bounds for any numeric setting. An `angle` slider stops one step short of the wrap. */
-export function sliderProps(path: NumericSettingPath): { min: number; max: number; step: number } {
+/**
+ * Slider bounds for any numeric setting, and its accessible name (#270): the
+ * schema already labels every numeric leaf, so a panel that spreads these props
+ * gets a named slider without repeating the label. An `angle` slider stops one
+ * step short of the wrap.
+ */
+export function sliderProps(path: NumericSettingPath): { min: number; max: number; step: number; 'aria-label': string } {
   const spec = specFor(path);
   const step = spec.step ?? (spec.discrete ? 1 : 0.01);
-  return { min: spec.min, max: spec.curve === 'angle' ? spec.max - step : spec.max, step };
+  return { min: spec.min, max: spec.curve === 'angle' ? spec.max - step : spec.max, step, 'aria-label': spec.label };
 }
 
 /**

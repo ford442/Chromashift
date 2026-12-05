@@ -5,7 +5,12 @@ import { encodePresetParam } from './helpers/presetParam';
 import { waitForWebGL } from './helpers/renderer';
 import { STRUCTURED_FIXTURE_PNG } from './helpers/structuredFixture';
 import { frameDifference, frameDistinctColours, type CanvasFrame } from './helpers/gpuCanvasReadback';
-import { UPDATING_FRAME_GOLDENS, readFrameGolden, writeFrameGolden } from './helpers/framePng';
+import {
+  UPDATING_FRAME_GOLDENS,
+  hideChromeForFrameGoldens,
+  readFrameGolden,
+  writeFrameGolden,
+} from './helpers/framePng';
 
 /**
  * Distinct colours in the main canvas, read from the canvas itself so no UI
@@ -105,6 +110,7 @@ async function openWebglScene(page: Page, query: string): Promise<void> {
     body: STRUCTURED_FIXTURE_PNG,
   }));
   await page.setViewportSize(GOLDEN_VIEWPORT);
+  await hideChromeForFrameGoldens(page);
   await page.goto(`/?renderer=webgl${query}&preset=${FROZEN_SCENE}`);
   await waitForWebGL(page);
 }

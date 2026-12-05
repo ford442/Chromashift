@@ -8,8 +8,11 @@ import { downloadBlob, encodeStillPng, stillExportSpace } from '../engine/color/
 import { computeAverageLuminanceStridedWith } from '../engine/WasmEngine';
 import { addLocalImage, clearLocalLibrary } from '../engine/library/LocalLibrary';
 import type { ImageEntry } from '../engine/library/imageEntry';
+import { describeUnsavedFiles } from '../engine/library/fileDrop';
+import { describeImageFailure, describeUpscaleFailure } from '../engine/loadFailure';
 import type { ChromashiftRefs, ChromashiftStore } from './useChromashiftStore';
 import { drawOriginalPreview, previewSizeOf } from './sourcePreview';
+import { activatesOnSpace } from './keyboardTargets';
 
 interface MediaHandlersOptions {
   refs: ChromashiftRefs;
@@ -40,7 +43,12 @@ export function useMediaHandlers({
   }, [actions]);
 
   const handleLoadSpecificImage = useCallback(async (url: string, label = 'External Image') => {
-    if (!refs.renderStateRef.current.engine.gpuReady) return;
+    if (!refs.renderStateRef.current.engine.gpuReady) {
+      // A pick made while the renderer is still starting (or after it stopped)
+      // used to vanish without a word (#270).
+      actions.setSpecificImageError('The renderer is not ready yet. Try again in a moment.');
+      return;
+    }
     const host = renderHostRef.current;
     actions.setSpecificImageError(null);
     try {
@@ -78,7 +86,7 @@ export function useMediaHandlers({
       );
     } catch (e) {
       console.error('Failed to load specific image:', e);
-      actions.setSpecificImageError(`Failed to load: ${url}`);
+      actions.setSpecificImageError(describeImageFailure(e, url, label));
     }
   }, [
     refs,
@@ -141,6 +149,7 @@ export function useMediaHandlers({
   const handleDropFiles = useCallback(async (files: File[]) => {
     if (files.length === 0) return;
     const additions: ImageEntry[] = [];
+    let unsaved = 0;
     for (const file of files) {
       try {
         const { meta, thumbBlob } = await addLocalImage(file);
@@ -149,9 +158,13 @@ export function useMediaHandlers({
         ownedObjectUrlsRef.current.push(url, thumbUrl);
         additions.push({ url, thumbUrl, label: meta.label, localId: meta.id });
       } catch (e) {
+        unsaved += 1;
         console.error('Failed to store dropped image:', file.name, e);
       }
     }
+    // Said, not just logged (#270): a file that cannot be decoded or stored is
+    // not added, and the person who dropped it should know.
+    if (unsaved > 0) actions.setSpecificImageError(describeUnsavedFiles(unsaved, files.length));
     if (additions.length === 0) return;
 
     const nextList = [...imageListRef.current, ...additions];
@@ -224,7 +237,11 @@ export function useUpscalerHandlers(
   }, []);
 
   const handleUpscaleSource = useCallback(async () => {
-    if (!renderStateRef.current.engine.gpuReady) return;
+    if (!renderStateRef.current.engine.gpuReady) {
+      // Not a silent no-op: the button looks live while the renderer starts.
+      actions.setUpscaleError('The renderer is not ready yet. Try again in a moment.');
+      return;
+    }
     if (upscalerRef.current?.isBusy()) return;
 
     const activeImage = media.imageList[media.currentIndex];
@@ -269,7 +286,7 @@ export function useUpscalerHandlers(
     } catch (e) {
       console.error('Upscale failed:', e);
       actions.setUpscaleInfo('');
-      actions.setUpscaleError(e instanceof Error ? e.message : String(e));
+      actions.setUpscaleError(describeUpscaleFailure(e));
     } finally {
       actions.setUpscaleBusy(false);
     }
@@ -334,7 +351,7 @@ export function useUpscalerHandlers(
     } catch (e) {
       console.error('Upscale output failed:', e);
       actions.setUpscaleInfo('');
-      actions.setUpscaleError(e instanceof Error ? e.message : String(e));
+      actions.setUpscaleError(describeUpscaleFailure(e));
     } finally {
       actions.setUpscaleBusy(false);
     }
@@ -463,6 +480,8 @@ export function useAppKeyboardShortcuts(
         event.preventDefault();
         selectSourceIndex(Math.min(imageListRef.current.length - 1, currentImageIndexRef.current + 1));
       } else if (event.key === ' ') {
+        // Space on a focused button presses it; it is not the pause shortcut.
+        if (activatesOnSpace(target)) return;
         const { kioskEnabled, kioskUiHidden } = renderStateRef.current.ui;
         if (kioskEnabled && kioskUiHidden) return;
         event.preventDefault();

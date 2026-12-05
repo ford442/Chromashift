@@ -57,83 +57,97 @@ export const ImageStrip = memo(function ImageStrip({
   useRenderCount('ImageStrip');
   const videoFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Rendered inside the bottom bar (`ChromeShell`), which is `relative`: the
+  // buttons are ordinary flex items there, and the corpus browser is a drawer
+  // anchored to the bar's top edge, so opening it never resizes the stage.
   return (
-    <div className="absolute inset-x-0 bottom-0 z-40 pointer-events-none">
-      <div className="flex justify-center items-center gap-2 mb-2 pointer-events-auto">
-        <button
-          onClick={onToggleOpen}
-          data-testid="corpus-browser-toggle"
-          className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-amber-500/30 text-amber-200 text-xs font-mono hover:bg-black/80 transition-colors"
-        >
-          {isOpen ? 'Hide Browser' : 'Browse Images'}
-        </button>
+    <>
+      <button
+        type="button"
+        onClick={onToggleOpen}
+        data-testid="corpus-browser-toggle"
+        aria-expanded={isOpen}
+        className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-amber-500/30 text-amber-200 text-xs font-mono hover:bg-black/80 transition-colors"
+      >
+        {isOpen ? 'Hide Browser' : 'Browse Images'}
+      </button>
 
-        {liveSource.active ? (
+      {liveSource.active ? (
+        <button
+          type="button"
+          onClick={onStopLiveSource}
+          className="px-3 py-1 rounded-full bg-red-900/70 backdrop-blur-md border border-red-500/40 text-red-200 text-xs font-mono hover:bg-red-800/80 transition-colors"
+          title={`${liveSourceLabel(liveSource.kind)}${liveSource.width ? ` — ${liveSource.width}×${liveSource.height}` : ''}`}
+        >
+          ⏹ Stop {liveSourceLabel(liveSource.kind)}
+        </button>
+      ) : (
+        <>
           <button
-            onClick={onStopLiveSource}
-            className="px-3 py-1 rounded-full bg-red-900/70 backdrop-blur-md border border-red-500/40 text-red-200 text-xs font-mono hover:bg-red-800/80 transition-colors"
-            title={`${liveSourceLabel(liveSource.kind)}${liveSource.width ? ` — ${liveSource.width}×${liveSource.height}` : ''}`}
+            type="button"
+            onClick={onStartCamera}
+            className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-emerald-500/30 text-emerald-200 text-xs font-mono hover:bg-black/80 transition-colors"
+            title="Drive the composite from a live webcam feed"
           >
-            ⏹ Stop {liveSourceLabel(liveSource.kind)}
+            📷 Camera
           </button>
-        ) : (
-          <>
-            <button
-              onClick={onStartCamera}
-              className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-emerald-500/30 text-emerald-200 text-xs font-mono hover:bg-black/80 transition-colors"
-              title="Drive the composite from a live webcam feed"
-            >
-              📷 Camera
-            </button>
-            <button
-              onClick={onStartScreenShare}
-              className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-emerald-500/30 text-emerald-200 text-xs font-mono hover:bg-black/80 transition-colors"
-              title="Drive the composite from a shared screen/window"
-            >
-              🖥️ Screen
-            </button>
-            <button
-              onClick={() => videoFileInputRef.current?.click()}
-              className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-emerald-500/30 text-emerald-200 text-xs font-mono hover:bg-black/80 transition-colors"
-              title="Loop a local video file as the composite source"
-            >
-              🎬 Video File
-            </button>
-            <input
-              ref={videoFileInputRef}
-              type="file"
-              accept="video/*"
-              data-testid="live-source-video-file-input"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) onLoadVideoFile(file);
-                e.target.value = '';
-              }}
-            />
-          </>
-        )}
-      </div>
+          <button
+            type="button"
+            onClick={onStartScreenShare}
+            className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-emerald-500/30 text-emerald-200 text-xs font-mono hover:bg-black/80 transition-colors"
+            title="Drive the composite from a shared screen/window"
+          >
+            🖥️ Screen
+          </button>
+          <button
+            type="button"
+            onClick={() => videoFileInputRef.current?.click()}
+            className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-emerald-500/30 text-emerald-200 text-xs font-mono hover:bg-black/80 transition-colors"
+            title="Loop a local video file as the composite source"
+          >
+            🎬 Video File
+          </button>
+          <input
+            ref={videoFileInputRef}
+            type="file"
+            accept="video/*"
+            data-testid="live-source-video-file-input"
+            aria-label="Video file"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onLoadVideoFile(file);
+              e.target.value = '';
+            }}
+          />
+        </>
+      )}
 
       {liveSource.error && (
-        <div className="flex justify-center mb-2 pointer-events-auto">
-          <div className="px-3 py-1 rounded-full bg-red-900/80 backdrop-blur-md border border-red-500/40 text-red-200 text-[11px] font-mono">
+        <div
+          role="alert"
+          data-testid="live-source-error"
+          className="basis-full flex justify-center"
+        >
+          <div className="px-3 py-1 rounded-full bg-red-900/80 backdrop-blur-md border border-red-500/40 text-red-200 text-[11px] font-mono text-center">
             {liveSource.error}
           </div>
         </div>
       )}
 
       {isOpen && (
-        <CorpusBrowser
-          images={images}
-          localCount={localCount}
-          currentIndex={currentIndex}
-          referenceUrl={referenceUrl}
-          onSelectSource={onSelectSource}
-          onSelectReference={onSelectReference}
-          onClearLibrary={onClearLibrary}
-        />
+        <div className="absolute inset-x-0 bottom-full z-50">
+          <CorpusBrowser
+            images={images}
+            localCount={localCount}
+            currentIndex={currentIndex}
+            referenceUrl={referenceUrl}
+            onSelectSource={onSelectSource}
+            onSelectReference={onSelectReference}
+            onClearLibrary={onClearLibrary}
+          />
+        </div>
       )}
-    </div>
+    </>
   );
 });

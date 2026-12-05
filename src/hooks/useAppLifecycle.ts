@@ -10,7 +10,7 @@ export function useCanvasResize(
   imageAspect: number,
   compareLayout: import('../engine/compareViews').CompareLayoutMode = 'single',
 ): void {
-  const { containerRef, mainCanvasRef, mainViewportRef, renderHostRef, canvasARef, canvasBRef, canvasCRef } = refs;
+  const { mainCanvasRef, mainViewportRef, renderHostRef, canvasARef, canvasBRef, canvasCRef } = refs;
   const dual = compareLayout === 'dual';
   const quad = isQuadCompareLayout(compareLayout);
   const twoSlot = isTwoSlotCompareLayout(compareLayout);
@@ -18,19 +18,24 @@ export function useCanvasResize(
 
   useEffect(() => {
     const mainCanvas = mainCanvasRef.current;
-    const container = containerRef.current;
     const mainViewport = mainViewportRef.current;
-    if (!mainCanvas || !container || !mainViewport) return;
+    // The canvas fits the *stage* — the grid cell the layout gives it beside the
+    // control panel and between the bars (#270) — not the whole window.
+    const stage = mainViewport?.parentElement;
+    if (!mainCanvas || !mainViewport || !stage) return;
 
     function resizeCanvas() {
-      const containerEl = containerRef.current;
       const mainCanvasEl = mainCanvasRef.current;
       const mainViewportEl = mainViewportRef.current;
+      const containerEl = mainViewportEl?.parentElement;
       if (!mainCanvasEl || !containerEl || !mainViewportEl) return;
 
       const maxSize = window.innerHeight * 0.95;
       const containerW = containerEl.clientWidth;
       const containerH = containerEl.clientHeight;
+      // The stage has no size while the panel is a full-screen drawer or the
+      // window is collapsed to nothing; sizing a canvas to 0 is an error in WebGPU.
+      if (containerW < 1 || containerH < 1) return;
 
       const boxW = containerW;
       const boxH = Math.floor(Math.min(maxSize, containerH));
@@ -102,14 +107,14 @@ export function useCanvasResize(
 
     resizeCanvas();
     const observer = new ResizeObserver(resizeCanvas);
-    observer.observe(container);
+    observer.observe(stage);
     window.addEventListener('resize', resizeCanvas);
 
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', resizeCanvas);
     };
-  }, [containerRef, mainCanvasRef, mainViewportRef, renderHostRef, canvasARef, canvasBRef, canvasCRef, squareCanvas, imageAspect, dual, quad, twoSlot, multiCell]);
+  }, [mainCanvasRef, mainViewportRef, renderHostRef, canvasARef, canvasBRef, canvasCRef, squareCanvas, imageAspect, dual, quad, twoSlot, multiCell]);
 }
 
 export function useWasmEngineLoader(

@@ -1,11 +1,16 @@
 import { useCallback, useRef, useState } from 'react';
 import { NunifOverlay } from './NunifOverlay';
+import { initialControlsCollapsed } from './chromeLayout';
 import { MainViewport } from './MainViewport';
 import { PreviewStrip } from './PreviewStrip';
+import { LoadStatusNotice } from './LoadStatusNotice';
+import { Notices } from './Notices';
+import { GpuErrorOverlay } from './GpuErrorOverlay';
+import { isFatalGpuError } from '../engine/gpu/gpuErrors';
 import { ChromeShell } from './ChromeShell';
 import { useOverlayProps } from './useOverlayProps';
 import { useRenderCount } from '../debug/renderCounts';
-import { collectImageFilesFromDataTransfer } from '../engine/library/fileDrop';
+import { collectImageFilesFromDataTransfer, describeIgnoredFiles } from '../engine/library/fileDrop';
 import type { AppUIProps } from './AppUI.types';
 
 export function AppUI(props: AppUIProps) {
@@ -80,10 +85,28 @@ export function AppUI(props: AppUIProps) {
   } = props;
 
   const showChrome = !kioskEnabled || !kioskUiHidden;
+  // A GPU error that stops rendering is a modal: the rest of the page is inert
+  // behind it. A refused pipeline is a notice and the page stays usable (#270).
+  const fatalGpuError = isFatalGpuError(gpuError) ? gpuError : null;
+  const dismissSourceNotice = useCallback(() => setSpecificImageError(null), [setSpecificImageError]);
   const showKioskRemote = kioskEnabled && kioskUiHidden;
 
   const [isDragActive, setIsDragActive] = useState(false);
   const dragDepthRef = useRef(0);
+
+  // The control panel's open state is owned here because the rest of the chrome
+  // lays out around it (#270): the stage takes the space beside it, and the
+  // toggle moves between the panel header and the top bar.
+  const [controlsCollapsed, setControlsCollapsed] = useState(initialControlsCollapsed);
+  const toggleControls = useCallback(() => {
+    const toggleHadFocus = document.activeElement?.hasAttribute('data-controls-toggle') === true;
+    setControlsCollapsed((collapsed) => !collapsed);
+    // The toggle unmounts in one place and mounts in the other; keep keyboard
+    // focus on it rather than dropping it to <body>.
+    if (toggleHadFocus) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-controls-toggle]')?.focus());
+    }
+  }, []);
 
   const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     if (!e.dataTransfer?.types.includes('Files')) return;
@@ -111,15 +134,21 @@ export function AppUI(props: AppUIProps) {
     setIsDragActive(false);
     const dataTransfer = e.dataTransfer;
     if (!dataTransfer) return;
-    void collectImageFilesFromDataTransfer(dataTransfer).then((files) => {
-      if (files.length > 0) void handleDropFiles(files);
+    void collectImageFilesFromDataTransfer(dataTransfer).then(({ images, ignored }) => {
+      if (images.length > 0) void handleDropFiles(images);
+      // Said, not dropped silently (#270).
+      if (ignored > 0) setSpecificImageError(describeIgnoredFiles(ignored, images.length));
     });
-  }, [handleDropFiles]);
+  }, [handleDropFiles, setSpecificImageError]);
 
   return (
     <div
       ref={containerRef}
-      className={`relative w-screen h-screen bg-gradient-to-br from-gray-900 via-amber-950 to-black overflow-hidden ${
+      // One grid lays the chrome out around the stage instead of floating it over
+      // the canvas (#270): [panel | stage | preview rail] by [banner, top bar,
+      // stage, preview row, bottom bar]. Empty tracks collapse, so with the chrome
+      // hidden (kiosk) the stage is the whole window.
+      className={`fixed inset-0 grid grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_auto_minmax(0,1fr)_auto_auto] bg-gradient-to-br from-gray-900 via-amber-950 to-black overflow-hidden ${
         kioskEnabled ? 'kiosk-mode' : ''
       }`}
       id="chromashift-container"
@@ -133,106 +162,113 @@ export function AppUI(props: AppUIProps) {
         }
       }}
     >
-      {showChrome && isDragActive && (
-        <div className="absolute inset-0 z-[100] pointer-events-none flex items-center justify-center bg-black/60 border-4 border-dashed border-amber-400">
-          <div className="text-amber-200 font-mono text-lg px-6 py-3 rounded-xl bg-black/70 border border-amber-400/50">
-            Drop images or folders to add to your local library
+      <div className="contents" inert={fatalGpuError !== null}>
+        {showChrome && isDragActive && (
+          <div className="absolute inset-0 z-[100] pointer-events-none flex items-center justify-center bg-black/60 border-4 border-dashed border-amber-400">
+            <div className="text-amber-200 font-mono text-lg px-6 py-3 rounded-xl bg-black/70 border border-amber-400/50">
+              Drop images or folders to add to your local library
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {rendererBackend === 'webgl' && (
-        <div
-          data-testid="webgl2-banner"
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none absolute top-14 left-1/2 z-[60] -translate-x-1/2 rounded-md border-2 border-cyan-300 bg-cyan-950/95 px-4 py-2 text-center shadow-lg shadow-cyan-900/50"
-        >
-          <div className="font-mono text-sm font-bold tracking-wide text-cyan-50">WEBGL2 active</div>
-          <div className="font-mono text-[10px] leading-tight text-cyan-100/90">
-            Opt-in diagnostic renderer. WebGPU is not running this session.
-          </div>
-        </div>
-      )}
+        {/* DOM order is tab order, so it follows the page's reading order: the panel
+            (left), the banner, the stage and top bar, the bottom bar, the previews. */}
+        {showChrome && (
+          <NunifOverlay {...overlayProps} collapsed={controlsCollapsed} onToggleCollapsed={toggleControls} />
+        )}
 
-      <MainViewport
-        mainViewportRef={mainViewportRef}
-        mainCanvasRef={mainCanvasRef}
-        canvasARef={canvasARef}
-        canvasBRef={canvasBRef}
-        canvasCRef={canvasCRef}
-        overlaySeparatedRef={overlaySeparatedRef}
-        photoModeImage={photoModeImage}
-        isReferenceCompareMode={isReferenceCompareMode}
-        referenceImage={referenceImage}
-        showCanvasMainView={showCanvasMainView}
-        isPaused={isPaused}
-        mainViewMode={mainViewMode}
-        showImageOverlay={showImageOverlay}
-        overlayImageSource={overlayImageSource}
-        overlayPhotoImage={overlayPhotoImage}
-        overlayUsesSeparatedCanvas={overlayUsesSeparatedCanvas}
-        referenceBlendMode={referenceBlendMode}
-        referenceOpacity={referenceOpacity}
-        compareLayout={compareLayout}
-        compareSwipePosition={compareSwipePosition}
-        compareSlotBLabel={compareSlotBLabel}
-        quadLayerIndex={quadLayerIndex}
-        onQuadLayerCycle={onQuadLayerCycle}
-      />
-
-      {showChrome && compareLayout !== 'quad' && (
-        <PreviewStrip
-          previewOriginalRef={previewOriginalRef}
-          previewSeparatedRef={previewSeparatedRef}
-          previewTracerRef={previewTracerRef}
-          tracerPreviewFrozen={tracerPreviewFrozen}
-          setTracerPreviewFrozen={setTracerPreviewFrozen}
-          livePreviewEnabled={livePreviewEnabled}
-          setLivePreviewEnabled={setLivePreviewEnabled}
+        <Notices
+          webgl2Active={rendererBackend === 'webgl'}
+          pipelineError={gpuError !== null && !fatalGpuError ? gpuError : null}
+          onDismissPipelineError={onDismissGpuError}
+          sourceNotice={specificImageError}
+          onDismissSourceNotice={dismissSourceNotice}
+          hidden={!controlsCollapsed}
         />
+
+        <div data-region="stage" className="relative col-start-2 row-start-3 min-h-0 min-w-0">
+          <MainViewport
+            mainViewportRef={mainViewportRef}
+            mainCanvasRef={mainCanvasRef}
+            canvasARef={canvasARef}
+            canvasBRef={canvasBRef}
+            canvasCRef={canvasCRef}
+            overlaySeparatedRef={overlaySeparatedRef}
+            photoModeImage={photoModeImage}
+            isReferenceCompareMode={isReferenceCompareMode}
+            referenceImage={referenceImage}
+            showCanvasMainView={showCanvasMainView}
+            isPaused={isPaused}
+            mainViewMode={mainViewMode}
+            showImageOverlay={showImageOverlay}
+            overlayImageSource={overlayImageSource}
+            overlayPhotoImage={overlayPhotoImage}
+            overlayUsesSeparatedCanvas={overlayUsesSeparatedCanvas}
+            referenceBlendMode={referenceBlendMode}
+            referenceOpacity={referenceOpacity}
+            compareLayout={compareLayout}
+            compareSwipePosition={compareSwipePosition}
+            compareSlotBLabel={compareSlotBLabel}
+            quadLayerIndex={quadLayerIndex}
+            onQuadLayerCycle={onQuadLayerCycle}
+          />
+          <LoadStatusNotice suppress={gpuError !== null} canTryAnother={imageList.length > 1} />
+        </div>
+
+        <ChromeShell
+          showChrome={showChrome}
+          showKioskRemote={showKioskRemote}
+          avgLuminance={avgLuminance}
+          engineMode={engineMode}
+          wasmAvailable={wasmAvailable}
+          performanceHudEnabled={performanceHudEnabled}
+          imageList={imageList}
+          localImageCount={localImageCount}
+          currentImageIndex={currentImageIndex}
+          referenceImage={referenceImage}
+          isImageStripOpen={isImageStripOpen}
+          isPaused={isPaused}
+          kioskEnabled={kioskEnabled}
+          kioskUiHidden={kioskUiHidden}
+          shortcutsOverlayVisible={shortcutsOverlayVisible}
+          kioskFullscreen={kioskFullscreen}
+          liveSource={liveSource}
+          selectSourceIndex={selectSourceIndex}
+          setIsPaused={setIsPaused}
+          toggleImageStrip={toggleImageStrip}
+          setMainViewMode={setMainViewMode}
+          setReferenceImage={setReferenceImage}
+          handleClearLocalLibrary={handleClearLocalLibrary}
+          handleStartCamera={handleStartCamera}
+          handleStartScreenShare={handleStartScreenShare}
+          handleLoadVideoFile={handleLoadVideoFile}
+          handleStopLiveSource={handleStopLiveSource}
+          setAvgLuminance={setAvgLuminance}
+          setShortcutsOverlayVisible={setShortcutsOverlayVisible}
+          toggleKioskFullscreen={toggleKioskFullscreen}
+          controlsCollapsed={controlsCollapsed}
+          onToggleControls={toggleControls}
+        />
+
+        {showChrome && compareLayout !== 'quad' && (
+          <PreviewStrip
+            previewOriginalRef={previewOriginalRef}
+            previewSeparatedRef={previewSeparatedRef}
+            previewTracerRef={previewTracerRef}
+            tracerPreviewFrozen={tracerPreviewFrozen}
+            setTracerPreviewFrozen={setTracerPreviewFrozen}
+            livePreviewEnabled={livePreviewEnabled}
+            setLivePreviewEnabled={setLivePreviewEnabled}
+            controlsCollapsed={controlsCollapsed}
+            thumbnailsNeedPause={rendererBackend === 'webgl' && !isPaused}
+          />
+        )}
+
+      </div>
+
+      {fatalGpuError && (
+        <GpuErrorOverlay error={fatalGpuError} onRetryGpu={onRetryGpu} isGpuRetrying={isGpuRetrying} />
       )}
-
-      <ChromeShell
-        showChrome={showChrome}
-        showKioskRemote={showKioskRemote}
-        gpuError={gpuError}
-        onRetryGpu={onRetryGpu}
-        onDismissGpuError={onDismissGpuError}
-        isGpuRetrying={isGpuRetrying}
-        avgLuminance={avgLuminance}
-        engineMode={engineMode}
-        wasmAvailable={wasmAvailable}
-        performanceHudEnabled={performanceHudEnabled}
-        imageList={imageList}
-        localImageCount={localImageCount}
-        currentImageIndex={currentImageIndex}
-        referenceImage={referenceImage}
-        isImageStripOpen={isImageStripOpen}
-        isPaused={isPaused}
-        specificImageError={specificImageError}
-        kioskEnabled={kioskEnabled}
-        kioskUiHidden={kioskUiHidden}
-        shortcutsOverlayVisible={shortcutsOverlayVisible}
-        kioskFullscreen={kioskFullscreen}
-        liveSource={liveSource}
-        selectSourceIndex={selectSourceIndex}
-        setIsPaused={setIsPaused}
-        toggleImageStrip={toggleImageStrip}
-        setMainViewMode={setMainViewMode}
-        setReferenceImage={setReferenceImage}
-        handleClearLocalLibrary={handleClearLocalLibrary}
-        handleStartCamera={handleStartCamera}
-        handleStartScreenShare={handleStartScreenShare}
-        handleLoadVideoFile={handleLoadVideoFile}
-        handleStopLiveSource={handleStopLiveSource}
-        setAvgLuminance={setAvgLuminance}
-        setShortcutsOverlayVisible={setShortcutsOverlayVisible}
-        toggleKioskFullscreen={toggleKioskFullscreen}
-        setSpecificImageError={setSpecificImageError}
-      />
-
-      {showChrome && <NunifOverlay {...overlayProps} />}
     </div>
   );
 }

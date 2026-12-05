@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { FrameTick } from '../engine/frame/FrameClock';
 import { LiveSourceManager, type LiveSourceKind } from '../engine/live/LiveSource';
 import { publishLiveSourceBreadcrumbs } from '../engine/live/liveSourceBreadcrumbs';
+import { describeLiveSourceError } from '../engine/live/liveSourceErrors';
 import { createChromashiftCpuHost } from '../engine/compute/chores/chromashiftHost';
 import {
   publishMotionFieldBreadcrumbs,
@@ -68,11 +69,11 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
     });
   }, [actions, liveSourceManagerRef, renderHostRef]);
 
-  const fail = useCallback((e: unknown, fallback: string) => {
+  const fail = useCallback((e: unknown, kind: LiveSourceKind) => {
     actions.setLiveSource({
       active: false,
       kind: null,
-      error: e instanceof Error ? e.message : fallback,
+      error: describeLiveSourceError(e, kind),
     });
   }, [actions]);
 
@@ -81,7 +82,7 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       const { label } = await ensureManager().startCamera();
       activate('camera', label);
     } catch (e) {
-      fail(e, 'Camera permission denied');
+      fail(e, 'camera');
     }
   }, [ensureManager, activate, fail]);
 
@@ -90,7 +91,7 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       const { label } = await ensureManager().startScreenShare();
       activate('screen', label);
     } catch (e) {
-      fail(e, 'Screen share cancelled');
+      fail(e, 'screen');
     }
   }, [ensureManager, activate, fail]);
 
@@ -99,7 +100,7 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       const { label } = await ensureManager().loadVideoFile(file);
       activate('video-file', label);
     } catch (e) {
-      fail(e, 'Failed to load video file');
+      fail(e, 'video-file');
     }
   }, [ensureManager, activate, fail]);
 

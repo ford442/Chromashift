@@ -21,20 +21,30 @@ const props = new Proxy({} as OverlayProps, {
 });
 
 describe('NunifOverlay collapse (#270)', () => {
-  it('collapses and reopens via a labelled toggle button', () => {
-    render(<NunifOverlay {...props} />);
+  it('is a controlled panel: open renders it, collapsed renders nothing', () => {
+    const { rerender } = render(<NunifOverlay {...props} collapsed={false} onToggleCollapsed={() => {}} />);
+    expect(document.getElementById('nunif-controls-panel')).not.toBeNull();
+    rerender(<NunifOverlay {...props} collapsed onToggleCollapsed={() => {}} />);
+    expect(document.getElementById('nunif-controls-panel')).toBeNull();
+  });
+
+  it('its header toggle is a labelled button that asks the owner to collapse', () => {
+    const onToggleCollapsed = vi.fn();
+    render(<NunifOverlay {...props} collapsed={false} onToggleCollapsed={onToggleCollapsed} />);
     const hide = screen.getByRole('button', { name: 'Hide controls' });
     expect(hide.getAttribute('aria-expanded')).toBe('true');
+    expect(hide.getAttribute('aria-controls')).toBe('nunif-controls-panel');
     fireEvent.click(hide);
-    expect(document.getElementById('nunif-controls-panel')).toBeNull();
-    const show = screen.getByRole('button', { name: 'Show controls' });
-    expect(show.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(show);
-    expect(document.getElementById('nunif-controls-panel')).not.toBeNull();
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a landmark with a name', () => {
+    render(<NunifOverlay {...props} collapsed={false} onToggleCollapsed={() => {}} />);
+    expect(screen.getByRole('complementary', { name: 'Controls' })).toBeTruthy();
   });
 
   it('header icon buttons have accessible names', () => {
-    render(<NunifOverlay {...props} />);
+    render(<NunifOverlay {...props} collapsed={false} onToggleCollapsed={() => {}} />);
     expect(screen.getByRole('button', { name: 'Start autoplay' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Reset settings' })).toBeTruthy();
   });
