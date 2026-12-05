@@ -10,11 +10,15 @@
  * The root URL (no index.html) must serve the app, not a directory listing, and
  * must send the cross-origin isolation headers. /version.json must be the
  * `--sha` commit with `dirty: false`, and byte-equal to the local dist/ copy
- * unless --sha is the only thing being checked (--no-compare).
+ * unless --sha is the only thing being checked (--no-compare). Every served
+ * file must also be byte-identical to the local copy (SHA-256), so pointing
+ * this at a release artifact unpacked into dist/ proves the live bytes are the
+ * manifest's bytes.
  *
  * Exits 1 on any failure; prints one line per check.
  */
 
+import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
@@ -91,11 +95,18 @@ for (const file of files) {
   const type = res.headers.get('content-type') ?? '';
   const patterns = MIME[ext];
   const mimeOk = patterns ? patterns.some((p) => p.test(type)) : true;
-  check(res.status === 200 && mimeOk, file, `HTTP ${res.status}, ${type || 'no content-type'}`);
-  if (res.status === 200 && mimeOk) served += 1;
+  const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+  const same =
+    res.status === 200 && sha256(Buffer.from(await res.arrayBuffer())) === sha256(await readFile(join(DIST, file)));
+  check(
+    res.status === 200 && mimeOk && same,
+    file,
+    `HTTP ${res.status}, ${type || 'no content-type'}${res.status === 200 && !same ? ', bytes differ from local' : ''}`,
+  );
+  if (res.status === 200 && mimeOk && same) served += 1;
   if (file.startsWith('assets/') && file.includes('worker')) isolationHeaders(res, file);
 }
-console.log(`${served}/${files.length - NOT_SERVED.size} build files served with the right type`);
+console.log(`${served}/${files.length - NOT_SERVED.size} build files served with the right type and identical bytes`);
 
 // Build stamp.
 {
