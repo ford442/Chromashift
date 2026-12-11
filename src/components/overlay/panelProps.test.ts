@@ -9,6 +9,7 @@ import {
   selectPresetsPanelProps,
   selectReactivePanelProps,
   selectRendererPanelProps,
+  selectTimelinePanelProps,
   selectTracerPanelProps,
   selectUpscalePanelProps,
   selectViewportPanelProps,
@@ -18,6 +19,7 @@ type Selector = (p: OverlayProps) => object;
 
 const SELECTORS: Record<keyof typeof PANEL_PROP_KEYS, Selector> = {
   play: selectPlayPanelProps,
+  timeline: selectTimelinePanelProps,
   renderer: selectRendererPanelProps,
   layer: selectLayerPanelProps,
   tracer: selectTracerPanelProps,

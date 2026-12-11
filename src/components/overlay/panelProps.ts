@@ -18,6 +18,7 @@ import type {
   OverlayProps,
   PlayPanelProps,
   ReactivePanelProps,
+  TimelinePanelProps,
   RendererPanelProps,
   TracerPanelProps,
   UpscalePanelProps,
@@ -51,6 +52,12 @@ const PLAY_KEYS = keysOf<PlayPanelProps>({
   referenceImageLabel: true,
   onLoadReferenceImage: true,
   onLoadReferenceFile: true,
+});
+
+const TIMELINE_KEYS = keysOf<TimelinePanelProps>({
+  timeline: true,
+  onTimelineTransport: true,
+  onTimelineLoopChange: true,
 });
 
 const RENDERER_KEYS = keysOf<RendererPanelProps>({
@@ -276,6 +283,7 @@ const REACTIVE_KEYS = keysOf<ReactivePanelProps>({
  */
 export const PANEL_PROP_KEYS = {
   play: PLAY_KEYS,
+  timeline: TIMELINE_KEYS,
   renderer: RENDERER_KEYS,
   layer: LAYER_KEYS,
   tracer: TRACER_KEYS,
@@ -288,6 +296,7 @@ export const PANEL_PROP_KEYS = {
 } as const satisfies Record<string, readonly string[]>;
 
 export const selectPlayPanelProps = (p: OverlayProps) => pick<PlayPanelProps>(p, PLAY_KEYS);
+export const selectTimelinePanelProps = (p: OverlayProps) => pick<TimelinePanelProps>(p, TIMELINE_KEYS);
 export const selectRendererPanelProps = (p: OverlayProps) => pick<RendererPanelProps>(p, RENDERER_KEYS);
 export const selectLayerPanelProps = (p: OverlayProps) => pick<LayerPanelProps>(p, LAYER_KEYS);
 export const selectTracerPanelProps = (p: OverlayProps) => pick<TracerPanelProps>(p, TRACER_KEYS);

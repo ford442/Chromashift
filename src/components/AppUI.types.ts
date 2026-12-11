@@ -303,6 +303,9 @@ export interface AppUIControlProps {
   handleReset: () => void;
   imageChangeInterval: number;
   setImageChangeInterval: (seconds: number) => void;
+  timeline: import('../state/types').TimelineSlice;
+  setTimelineTransport: (transport: import('../state/types').TimelineTransport, positionMs?: number) => void;
+  setTimelineLoop: (loop: boolean) => void;
   upscaleModel: string;
   setUpscaleModel: (model: string) => void;
   handleUpscaleSource: () => Promise<void>;

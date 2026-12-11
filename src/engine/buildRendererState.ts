@@ -3,6 +3,7 @@ import { motionModeIndex } from './motionModes';
 import { getColorProfileLut, isClassicProfile } from './color/colorProfile';
 import { resolveColorProfile } from './color/colorProfileLibrary';
 import { resolvePresentation } from './color/presentation';
+import { tracerDurationForFps } from './timeline/timeline';
 import type { ChromashiftState } from '../state/types';
 import type { LayerState, RendererState } from './types/RendererState';
 
@@ -103,8 +104,8 @@ export function buildRendererState(
   target.tracerScale = tracers.scale;
   target.tracerAboveIntensity = tracers.aboveIntensity;
   target.tracerBelowIntensity = tracers.belowIntensity;
-  target.tracerAboveDuration = tracers.aboveDuration * (60 / engine.fps);
-  target.tracerBelowDuration = tracers.belowDuration * (60 / engine.fps);
+  target.tracerAboveDuration = tracerDurationForFps(tracers.aboveDuration, engine.fps);
+  target.tracerBelowDuration = tracerDurationForFps(tracers.belowDuration, engine.fps);
   target.tracerMode = tracers.mode;
   target.motionMode = motionModeIndex(tracers.motionMode);
   target.motionGain = tracers.motionGain;

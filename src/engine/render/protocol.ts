@@ -27,6 +27,7 @@ import type { GraphPresetName } from '../graph/altGraphs';
 import type { RenderWorkerScopeReport } from '../graph/capabilities';
 import type { LiveFrameSource } from '../live/liveSourceTexture';
 import type { ReactiveModulation } from '../reactive/types';
+import type { TimelineDocument } from '../timeline/timeline';
 import type { StationaryPreviewOptions, StationaryPreviewResult } from '../stationaryPreview';
 import type {
   CpuMotionField,
@@ -118,6 +119,20 @@ export interface RenderLoopInput {
   layout: CompareLayoutMode;
   compareB: RenderLoopCompare | null;
   hud: { enabled: boolean; autoDegrade: boolean };
+  /**
+   * The store's timeline while it has a document and is not stopped; the
+   * service samples it each tick and lays the patch over `main` and
+   * `extensions`. `epoch` changes on every transport change, which is when the
+   * service re-seats its own playhead at `positionMs`.
+   */
+  timeline: RenderLoopTimeline | null;
+}
+
+export interface RenderLoopTimeline {
+  document: TimelineDocument;
+  playing: boolean;
+  positionMs: number;
+  epoch: number;
 }
 
 /** The CPU motion-field lane's inputs, as the renderer currently wants them. */
@@ -136,6 +151,8 @@ export interface RenderTelemetry {
   overBudget?: boolean;
   /** The live source's luminance, measured once a second in the service; `null` once it stops. */
   liveLuminance?: number | null;
+  /** Where the playing timeline is (ms); `null` once it stops playing. */
+  timelineMs?: number | null;
 }
 
 /** One frame read out of a canvas's presentation texture (`__renderDebug.readPresentedFrame`). */

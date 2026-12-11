@@ -8,7 +8,7 @@ Chromashift render settings (layers, tracers, blend/output modes, engine tuning,
 
 ```json
 {
-  "version": 7,
+  "version": 9,
   "settings": {
     "layers": { "count": 3, "colorProfileId": "cr0p-classic", "colorProfile": null, "…": "…" },
     "tracers": { "…": "…" },
@@ -34,12 +34,77 @@ Chromashift render settings (layers, tracers, blend/output modes, engine tuning,
       "kioskEnabled": false,
       "kioskUiHidden": false,
       "kioskAttractMode": false
-    }
+    },
+    "timeline": null
   }
 }
 ```
 
-`SETTINGS_SCHEMA_VERSION` is **8**. Runtime-only state (GPU handles, media corpus, export progress, mic/MIDI runtime errors, GPU timing sparklines) is never serialized.
+`SETTINGS_SCHEMA_VERSION` is **9**. Runtime-only state (GPU handles, media corpus, export progress, mic/MIDI runtime errors, GPU timing sparklines, the timeline's transport and playhead) is never serialized.
+
+### v9 field group — the timeline (#224)
+
+A preset is a pose; `timeline` turns it into a performance. It is `null` or:
+
+```json
+{
+  "durationMs": 2000,
+  "loop": false,
+  "tracks": [
+    {
+      "target": "tracers.aboveIntensity",
+      "keys": [
+        { "t": 0, "value": 0, "interp": "linear" },
+        { "t": 2, "value": 1, "interp": "linear" }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `durationMs` | Length of the document, `(0, 600 000]` ms. |
+| `loop` | Wrap at the end (`true`) or hold the last values (`false`). |
+| `tracks[].target` | One of the closed set below. At most one track per target, 64 tracks. |
+| `tracks[].keys` | 1–512 keys in time order. `t` is seconds, `0 … durationMs/1000`; `value` must be inside the target's range (the same range its slider has). Two keys at the same `t` make an instant jump. |
+| `keys[].interp` | The segment from this key to the next: `hold` (flat) or `linear`. |
+
+**Targets** (all existing value parameters, `src/engine/timeline/timeline.ts`
+`TIMELINE_TARGET_TEMPLATES`): `layers.extensions.<n>` (spin rate),
+`layers.opacities.<n>`, `tracers.aboveDuration`, `tracers.aboveIntensity`,
+`tracers.belowDuration`, `tracers.belowIntensity`, `tracers.motionGain`,
+`tracers.motionDecayBias`, `tracers.motionThreshold`, `output.stampBoost`.
+Structural fields — `layers.count`, modes and blend ids, the colour profile,
+`viewport.canvasHdr`, graph topology — are poses, not tracks: they change
+compiled pipelines. `timeline.test.ts` fails if the set changes without a
+schema bump. A layer target past the session's layer count is ignored.
+
+**Validation is all-or-nothing**, unlike the rest of the document: an unknown
+target, a key outside the duration or the target's range, keys out of order or
+an unknown `interp` reject the whole preset with `ui.presetLoadError`, and the
+session keeps its defaults. A clamped key would silently change every segment
+it touches.
+
+**Transport.** A loaded timeline is always **stopped**, so a shared URL never
+starts performing on its own. The Play panel's Timeline section has Stop /
+Play–Pause / Loop, a seek bar and the track list. Stopped applies nothing;
+a seek holds (pauses) the pose at that time. Only transport changes are store
+updates — the render service advances the playhead one frame interval per drawn
+frame, lays `sampleTimeline(doc, t)` over the frame it owns, and publishes the
+position to `telemetryStore`, so a playing timeline re-renders only the seek bar
+(`e2e/render-churn.spec.ts`).
+
+**Video export** samples the timeline at `n / fps` for frame `n`, from the start
+of the document whatever the live transport is doing; sampled spin rates drive
+the export's angle clock.
+
+**Share URLs** carry a timeline up to `TIMELINE_URL_BUDGET_CHARS` (1024
+characters of JSON). A longer one is left out of the URL — the copy notice says
+so — and kept in the exported preset file.
+
+v1–v8 documents load with `timeline: null`, including one that carries a
+`timeline` key.
 
 ### v8 field group
 
@@ -91,9 +156,9 @@ claims and the check it gets cannot drift apart.
 - **One warning.** `deserializeSettings()` logs a single `console.warn` listing
   every corrected path. `decodeSettingsDocument()` returns the same list as
   `issues` for callers that want to show it.
-- **Only the envelope is all-or-nothing:** unparseable JSON, a missing
-  `settings` object, or an unsupported `version` still reject the document and
-  set `ui.presetLoadError`.
+- **Only the envelope and the timeline are all-or-nothing:** unparseable JSON,
+  a missing `settings` object, an unsupported `version`, or an invalid v9
+  `timeline` reject the document and set `ui.presetLoadError`.
 - Every numeric leaf carries `min` / `max` / `step` / `default` / `unit` /
   `label`. `settingsSchema.test.ts` checks each default against
   `createInitialState()` and checks that everything the serializer writes
@@ -107,8 +172,9 @@ pass/fail library would need a custom action on every leaf to get it.
 
 ## Migration from older versions
 
-- **Reading:** `deserializeSettings()` accepts `version: 1`–`8` documents, decodes them against `rawSettingsSchema` (the v8 schema plus the legacy keys older versions wrote), and normalizes them to v8 (`migrateToLatest`). The migrations only move and default fields; validation has already happened. Older URLs and saved files continue to work. v6 is reserved for the automation timeline (#153) and is read as a pre-count document.
-- **Writing:** All new exports (share URL, JSON file, localStorage save) emit `version: 8`.
+- **Reading:** `deserializeSettings()` accepts `version: 1`–`9` documents, decodes them against `rawSettingsSchema` (the v9 schema plus the legacy keys older versions wrote), and normalizes them to v9 (`migrateToLatest`). The migrations only move and default fields; validation has already happened. Older URLs and saved files continue to work. v6 was reserved for the automation timeline of #153, which closed unbuilt; a v6 document is read as a pre-count, pre-timeline document.
+- **Writing:** All new exports (share URL, JSON file, localStorage save) emit `version: 9`.
+- **v8 and earlier → v9 timeline:** `timeline` is `null`.
 - **v7 and earlier → v8 Canvas HDR:** `viewport.canvasHdr` is `false`.
 - **v6 and earlier → v7 layer count:** documents hydrate as `layers.count: 3` with their angles / rates / opacities unchanged (see the v7 section above).
 - **v3 → v4 canvas colour space:** missing `viewport.colorSpace` defaults to `srgb`. Display P3 is opt-in.

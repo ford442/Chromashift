@@ -10,6 +10,7 @@ import {
   DEFAULT_MOTION_THRESHOLD,
 } from '../engine/motionModes';
 import { decode, formatIssues, type SchemaIssue } from './schemaFields';
+import { cloneTimeline, type TimelineDocument } from '../engine/timeline/timeline';
 import {
   rawSettingsSchema,
   type ChromashiftSettingsInput,
@@ -19,20 +20,32 @@ import {
 /**
  * Current preset schema.
  *
- * v5 added the tracer motion term, v6 is reserved for the timeline work
- * (issue #153), v7 is the variable layer count, and v8 the opt-in Canvas HDR
- * flag (`viewport.canvasHdr`). v6 is listed as supported so a document written
- * by that branch still loads here: the layer migration below treats anything
- * before v7 identically.
+ * v5 added the tracer motion term, v6 was reserved for the timeline work of
+ * #153 (closed unshipped), v7 is the variable layer count, v8 the opt-in Canvas
+ * HDR flag (`viewport.canvasHdr`), and v9 the keyframe timeline
+ * (`settings.timeline`, issue #224 — what #153 became). v6 is still listed as
+ * supported so a document written by that branch loads here: the layer
+ * migration below treats anything before v7 identically, and the timeline
+ * migration anything before v9.
  */
-export const SETTINGS_SCHEMA_VERSION = 8 as const;
-export const SUPPORTED_SETTINGS_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+export const SETTINGS_SCHEMA_VERSION = 9 as const;
+export const SUPPORTED_SETTINGS_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 /** First schema version that carries `layers.count` and variable-length arrays. */
 const LAYER_COUNT_SCHEMA_VERSION = 7;
 
 /** First schema version that carries `viewport.canvasHdr`. */
 const CANVAS_HDR_SCHEMA_VERSION = 8;
+
+/** First schema version that carries `timeline`. */
+const TIMELINE_SCHEMA_VERSION = 9;
+
+/**
+ * Longest timeline (as JSON) a `?preset=` URL carries. Past it the share URL
+ * drops the timeline and keeps the pose; the preset file keeps both (the same
+ * split long graphs will get, #177). About 40 keys — base64 makes it ~1.4 KB.
+ */
+export const TIMELINE_URL_BUDGET_CHARS = 1024;
 
 export interface ChromashiftSettingsDocument {
   version: typeof SETTINGS_SCHEMA_VERSION;
@@ -160,7 +173,18 @@ function migrateCanvasHdr(
 }
 
 /**
- * Normalize a decoded v1–v8 document to the current schema. The input has
+ * v9 added the timeline. Anything older predates it and loads with none —
+ * including a v1–v8 document that happens to carry a `timeline` key.
+ */
+function migrateTimeline(
+  timeline: RawSettings['timeline'],
+  version: number,
+): TimelineDocument | null {
+  return version >= TIMELINE_SCHEMA_VERSION && timeline ? cloneTimeline(timeline) : null;
+}
+
+/**
+ * Normalize a decoded v1–v9 document to the current schema. The input has
  * already been through {@link rawSettingsSchema}, so every field here is
  * present-and-valid or absent; the migrations only move and default.
  */
@@ -203,6 +227,7 @@ export function migrateToLatest(doc: RawSettingsDocument): ChromashiftSettingsDo
         kioskUiHidden: settings.kiosk?.kioskUiHidden ?? false,
         kioskAttractMode: settings.kiosk?.kioskAttractMode ?? false,
       },
+      timeline: migrateTimeline(settings.timeline, doc.version),
     },
   };
 }
@@ -221,6 +246,17 @@ export interface SerializeSettingsOptions {
    * to. Off by default — an exported file states its count outright.
    */
   compactLayers?: boolean;
+  /**
+   * Leave out a timeline longer than {@link TIMELINE_URL_BUDGET_CHARS}, for
+   * `?preset=` URLs. The document then loads with no timeline.
+   */
+  timelineBudget?: boolean;
+}
+
+/** True when the session's timeline (if any) fits in a share URL. */
+export function timelineFitsShareUrl(state: ChromashiftState): boolean {
+  const doc = state.timeline.document;
+  return doc === null || JSON.stringify(doc).length <= TIMELINE_URL_BUDGET_CHARS;
 }
 
 export function serializeSettings(
@@ -228,6 +264,8 @@ export function serializeSettings(
   options: SerializeSettingsOptions = {},
 ): ChromashiftSettingsDocument {
   const { layers, tracers, output, engine, ui, reactive } = state;
+  const timeline = state.timeline.document;
+  const keepTimeline = options.timelineBudget !== true || timelineFitsShareUrl(state);
   const embedColorProfile = options.embedColorProfile !== false;
   const { count, ...layersWithoutCount } = layers;
   const layersPreset = options.compactLayers === true && count === CANONICAL_LAYER_COUNT
@@ -293,6 +331,7 @@ export function serializeSettings(
         kioskUiHidden: ui.kioskUiHidden,
         kioskAttractMode: ui.kioskAttractMode,
       },
+      timeline: timeline && keepTimeline ? cloneTimeline(timeline) : null,
     },
   };
 }
@@ -307,8 +346,9 @@ export interface DecodedSettings {
 /**
  * Decode an untrusted settings document (file, `?preset=` URL, localStorage).
  *
- * Only the envelope is all-or-nothing: unparseable JSON, a missing `settings`
- * object or an unsupported `version` reject the document. Inside it, each bad
+ * Only the envelope and the timeline are all-or-nothing: unparseable JSON, a
+ * missing `settings` object, an unsupported `version` or an invalid
+ * `timeline` reject the document. Inside it, each bad
  * field is clamped or dropped on its own and reported in `issues`.
  */
 export function decodeSettingsDocument(json: string): DecodedSettings {
@@ -325,6 +365,10 @@ export function decodeSettingsDocument(json: string): DecodedSettings {
   // Paths are relative to `settings` (`engine.fps`), the same as a ParamPath.
   const { value, issues } = decode(rawSettingsSchema, settings);
   if (!value) return { document: null, issues };
+  // A bad timeline is not clamped and carried on: it fails the load (see `parseTimeline`).
+  if (issues.some((issue) => issue.path === 'timeline' || issue.path.startsWith('timeline.'))) {
+    return { document: null, issues };
+  }
   return {
     document: migrateToLatest({ version: version as number, settings: value }),
     issues,

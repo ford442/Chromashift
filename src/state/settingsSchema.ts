@@ -30,6 +30,11 @@ import type { OverlayImageSource, ReferenceBlendMode } from '../components/overl
 import type { CompareLayoutMode, QuadLayerIndex } from '../engine/compareViews';
 import type { DisplayColorSpace } from '../engine/gpu/gpuOptions';
 import {
+  parseTimeline,
+  type TimelineDocument,
+  type TimelineTarget,
+} from '../engine/timeline/timeline';
+import {
   DEFAULT_DIAGNOSTICS_OPACITY,
   DEFAULT_FPS,
   DEFAULT_LAYER_COUNT,
@@ -257,6 +262,24 @@ export function isParamPath(value: unknown): value is ParamPath {
   return typeof value === 'string' && numericLeafAt(value)?.leaf.meta.automatable === true;
 }
 
+/**
+ * Every timeline target is an automatable parameter: a compile-time check
+ * that {@link TimelineTarget} stays inside {@link ParamPath}.
+ */
+type TimelineTargetIsParam = TimelineTarget extends ParamPath ? true : never;
+const timelineTargetIsParam: TimelineTargetIsParam = true;
+void timelineTargetIsParam;
+
+/**
+ * The v9 timeline. All-or-nothing (see `parseTimeline`): its error is reported
+ * at `timeline`, and `decodeSettingsDocument` turns that issue into a failed
+ * load rather than a dropped field.
+ */
+const timelineSchema = custom<TimelineDocument>((input) => parseTimeline(input, (target) => {
+  const found = numericLeafAt(target);
+  return found && found.leaf.meta.automatable ? found.leaf.meta : null;
+}));
+
 const midiBindingSchema = struct({
   channel: num({ min: -1, max: 15, default: -1, integer: true, automatable: false, label: 'MIDI channel' }),
   controller: num({ min: 0, max: 127, default: 0, integer: true, automatable: false, label: 'MIDI controller' }),
@@ -314,14 +337,16 @@ const compareSchema = object({
   slotB: compareSlotSchema,
 });
 
-/** The current (v8) settings payload. */
+/** The current (v9) settings payload. */
 export const settingsSchema = object({
   ...slotSettingsShape,
   compare: compareSchema,
+  // v9. Top-level only: a compare slot holds a pose, never a performance.
+  timeline: nullable(timelineSchema),
 });
 
 /**
- * What any supported version (v1–v8) may contain: the current payload plus the
+ * What any supported version (v1–v9) may contain: the current payload plus the
  * keys older versions wrote and the migrations in `serializeSettings.ts` move.
  */
 export const rawSettingsSchema = object({
@@ -337,6 +362,7 @@ export const rawSettingsSchema = object({
     livePreviewEnabled: ignored(),
   }),
   compare: compareSchema,
+  timeline: nullable(timelineSchema),
 });
 
 /** Serializable preset payload (excludes runtime GPU/media corpus state). */

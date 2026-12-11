@@ -29,6 +29,13 @@ import { LIVE_LUMINANCE_INTERVAL_MS, measureLiveFrameLuminance } from '../live/l
 import { LIVE_SOURCE_CACHE_KEY, type LiveFrameSource } from '../live/liveSourceTexture';
 import { advanceAngles } from '../math/rotation';
 import { adoptPageSearch } from '../pageSearch';
+import {
+  applyTimelinePatchToRendererState,
+  sampleTimeline,
+  timelineExtensions,
+  timelineLocalMs,
+  type TimelinePatch,
+} from '../timeline/timeline';
 import type { ReactiveModulation } from '../reactive/types';
 import { publishRendererBootFailure, publishRendererBreadcrumbs } from '../rendererMode';
 import {
@@ -184,6 +191,17 @@ export class RenderService {
   private angles: number[] = [0, 0, 0];
   private anglesB: number[] = [0, 0, 0];
   private unregisterLoop: (() => void) | null = null;
+  /**
+   * The keyframe timeline's playhead (ms of playback), advanced one frame
+   * interval per drawn frame — the same step the angle clock takes, and the
+   * one video export takes, so a recorded performance matches the live one.
+   * Re-seated from the store only when its transport `epoch` changes.
+   */
+  private timelineMs = 0;
+  private timelineEpoch = -1;
+  /** This tick's sampled patch, for `render`; null while no timeline plays or holds. */
+  private timelinePatch: TimelinePatch | null = null;
+  private lastTimelineSync = 0;
   /** The frame object the main slot draws, reused every tick (the renderer never keeps it). */
   private readonly frameMain: RendererState = { layers: [], avgLuminance: 0 };
   private readonly frameB: RendererState = { layers: [], avgLuminance: 0 };
@@ -498,6 +516,19 @@ export class RenderService {
     }
     if (previous && previous.hud.autoDegrade !== input.hud.autoDegrade) this.autoDegradeApplied = false;
     if (!input.hud.enabled) this.frameHistory = [];
+    const timeline = input.timeline;
+    if (timeline && timeline.epoch !== this.timelineEpoch) {
+      this.timelineEpoch = timeline.epoch;
+      const { document, playing, positionMs } = timeline;
+      // Play from the end of a one-shot document starts it over.
+      this.timelineMs = playing && !document.loop && positionMs >= document.durationMs ? 0 : positionMs;
+      // So the readout starts from the re-seated playhead, not the last one it heard.
+      this.emit('telemetry', { timelineMs: playing ? this.timelineMs : null });
+    }
+    if (!timeline) {
+      this.timelinePatch = null;
+      if (previous?.timeline) this.emit('telemetry', { timelineMs: null });
+    }
     this.loop = input;
     this.syncLoop();
   }
@@ -536,7 +567,16 @@ export class RenderService {
       due = true;
       // Posted by the page's `sources` phase (or written in-process), so it is this tick's.
       mod = loop.reactive ? this.modulation : null;
-      this.angles = advanceAngles(this.angles, mod?.extensions ?? loop.extensions, loop.fps);
+      const timeline = loop.timeline;
+      if (timeline) {
+        this.timelinePatch = sampleTimeline(timeline.document, this.timelineMs);
+        if (timeline.playing) this.timelineMs = timelineLocalMs(timeline.document, this.timelineMs + msPerFrame);
+      } else {
+        this.timelinePatch = null;
+      }
+      // The timeline lays its spin-rate tracks over the reactive (or session) rates.
+      const extensions = timelineExtensions(mod?.extensions ?? loop.extensions, this.timelinePatch);
+      this.angles = advanceAngles(this.angles, extensions, loop.fps);
     }, 'animation-angles');
 
     const unregisterRender = clock.register('render', () => {
@@ -583,6 +623,8 @@ export class RenderService {
     } else if (live !== null) {
       frame.avgLuminance = live;
     }
+    // After reactive input: a keyframed value is what the performance says it is.
+    applyTimelinePatchToRendererState(frame, this.timelinePatch, loop.fps);
     if (live !== null && loop.colorProfile) {
       frame.colorProfileLut = getColorProfileLut(loop.colorProfile, live, this.angles.length);
     }
@@ -628,6 +670,11 @@ export class RenderService {
     if (now - this.lastAngleSync > TELEMETRY_INTERVAL_MS) {
       this.lastAngleSync = now;
       telemetry.angles = [...this.angles];
+      any = true;
+    }
+    if (loop.timeline?.playing && now - this.lastTimelineSync > TELEMETRY_INTERVAL_MS) {
+      this.lastTimelineSync = now;
+      telemetry.timelineMs = this.timelineMs;
       any = true;
     }
     if (now - this.lastMetricSync > TELEMETRY_INTERVAL_MS) {

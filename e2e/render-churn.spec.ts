@@ -27,6 +27,7 @@ const IDLE_SILENT = [
   'MainViewport',
   'PreviewStrip',
   'PlayPanel',
+  'TimelinePanel',
   'RendererPanel',
   'LayerPanel',
   'TracerPanel',
@@ -119,6 +120,38 @@ for (const session of RENDERER_SESSIONS) {
 
       for (const name of IDLE_SILENT) {
         expect(counts[name], `${name} re-rendered with the Perf HUD on`).toBe(0);
+      }
+    });
+
+    test('a playing timeline re-renders only its seek bar', async ({ page }) => {
+      // A v9 preset whose timeline ramps the above-tracer intensity over two seconds, looping.
+      const preset = Buffer.from(JSON.stringify({
+        version: 9,
+        settings: {
+          timeline: {
+            durationMs: 2000,
+            loop: true,
+            tracks: [{
+              target: 'tracers.aboveIntensity',
+              keys: [{ t: 0, value: 0, interp: 'linear' }, { t: 2, value: 1, interp: 'linear' }],
+            }],
+          },
+        },
+      })).toString('base64url');
+      await page.goto(`/?${session.query}&debugRenders=1&preset=${preset}`);
+      await session.ready(page);
+
+      // Loaded stopped: a shared preset never starts performing by itself.
+      const play = page.getByRole('button', { name: 'Play', exact: true });
+      await expect(play).toBeVisible();
+      await domClick(play);
+      await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+
+      // The playing position is telemetry: the seek bar moves, and nothing else renders per frame.
+      const counts = await idleRenderCounts(page);
+      expect(counts.TimelineSeek, 'the seek bar never moved — is the timeline playing?').toBeGreaterThan(0);
+      for (const name of IDLE_SILENT) {
+        expect(counts[name], `${name} re-rendered while the timeline played`).toBe(0);
       }
     });
 

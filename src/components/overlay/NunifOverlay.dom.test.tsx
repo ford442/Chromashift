@@ -13,6 +13,7 @@ vi.mock('./DiagnosticsPanel', () => ({ DiagnosticsPanel: () => null }));
 vi.mock('./ExportPanel', () => ({ ExportPanel: () => null }));
 vi.mock('./PresetsPanel', () => ({ PresetsPanel: () => null }));
 vi.mock('./ViewportPanel', () => ({ ViewportPanel: () => null }));
+vi.mock('./TimelinePanel', () => ({ TimelinePanel: () => null }));
 
 const { NunifOverlay } = await import('./NunifOverlay');
 

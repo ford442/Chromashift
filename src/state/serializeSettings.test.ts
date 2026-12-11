@@ -36,7 +36,7 @@ describe('serializeSettings', () => {
   it('always emits the current schema version', () => {
     const doc = serializeSettings(createInitialState());
     expect(doc.version).toBe(SETTINGS_SCHEMA_VERSION);
-    expect(SETTINGS_SCHEMA_VERSION).toBe(8);
+    expect(SETTINGS_SCHEMA_VERSION).toBe(9);
   });
 
   it('round-trips v2 field groups', () => {
@@ -415,7 +415,7 @@ describe('schema v8 — Canvas HDR', () => {
       version,
       settings: { viewport: { canvasHdr: true } },
     }));
-    expect(doc?.version).toBe(8);
+    expect(doc?.version).toBe(SETTINGS_SCHEMA_VERSION);
     expect(doc?.settings.viewport?.canvasHdr).toBe(false);
   });
 
