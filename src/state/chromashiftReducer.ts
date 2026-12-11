@@ -22,6 +22,8 @@ import type {
 import type { MidiBinding } from '../engine/reactive/types';
 import type { ChromashiftSettingsInput } from './settingsSchema';
 import { withParam, type ParamPath } from './params';
+import { cloneTimeline, type TimelineDocument } from '../engine/timeline/timeline';
+import type { TimelineSlice, TimelineTransport } from './types';
 
 /** The `LayersSlice` fields that carry one value per layer. */
 export type PerLayerField = 'angles' | 'extensions' | 'opacities';
@@ -104,7 +106,15 @@ export type ChromashiftAction =
   | { type: 'compare/setSlotB'; label: string; settings: ChromashiftSettingsInput }
   | { type: 'compare/setSwipePosition'; swipePosition: number }
   | { type: 'compare/setQuadLayerIndex'; quadLayerIndex: import('../engine/compareViews').QuadLayerIndex }
-  | { type: 'compare/cycleQuadLayer' };
+  | { type: 'compare/cycleQuadLayer' }
+  /** Replace the timeline (or clear it with null); the transport stops at 0. */
+  | { type: 'timeline/load'; document: TimelineDocument | null }
+  /**
+   * Play, pause, stop or seek. `positionMs` is where the playhead is now
+   * (clamped into the document); `stopped` always rewinds to 0.
+   */
+  | { type: 'timeline/transport'; transport: TimelineTransport; positionMs?: number }
+  | { type: 'timeline/setLoop'; loop: boolean };
 
 export type { ChromashiftSettingsInput } from './settingsSchema';
 
@@ -381,9 +391,43 @@ function reduceSlices(
       };
     }
 
+    case 'timeline/load':
+      return { ...state, timeline: loadTimeline(state.timeline, action.document) };
+
+    case 'timeline/transport': {
+      const { timeline } = state;
+      const document = timeline.document;
+      if (!document) return state;
+      const positionMs = action.transport === 'stopped'
+        ? 0
+        : Math.min(Math.max(action.positionMs ?? timeline.positionMs, 0), document.durationMs);
+      if (action.transport === timeline.transport && positionMs === timeline.positionMs) return state;
+      return {
+        ...state,
+        timeline: { ...timeline, transport: action.transport, positionMs, epoch: timeline.epoch + 1 },
+      };
+    }
+
+    case 'timeline/setLoop': {
+      const document = state.timeline.document;
+      if (!document || document.loop === action.loop) return state;
+      return { ...state, timeline: { ...state.timeline, document: { ...document, loop: action.loop } } };
+    }
+
     default:
       return state;
   }
+}
+
+/** A new (or no) document on the timeline, stopped at 0 — never playing on arrival. */
+function loadTimeline(timeline: TimelineSlice, document: TimelineDocument | null): TimelineSlice {
+  if (document === null && timeline.document === null) return timeline;
+  return {
+    document: document ? cloneTimeline(document) : null,
+    transport: 'stopped',
+    positionMs: 0,
+    epoch: timeline.epoch + 1,
+  };
 }
 
 /**
@@ -424,6 +468,11 @@ export function applySettingsToState(
             : state.reactive.midiBindings,
         }
       : state.reactive,
+    // A document states its timeline (v1–v8 migrate to `null`); a partial
+    // settings patch (a gallery pose, a compare slot) leaves it alone.
+    timeline: settings.timeline !== undefined
+      ? loadTimeline(state.timeline, settings.timeline)
+      : state.timeline,
   };
 
   if (settings.viewport) {

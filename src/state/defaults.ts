@@ -280,5 +280,11 @@ export function createInitialState(): ChromashiftState {
       audioSensitivity: 1,
       audioLevels: { ...DEFAULT_AUDIO_LEVELS },
     },
+    timeline: {
+      document: null,
+      transport: 'stopped',
+      positionMs: 0,
+      epoch: 0,
+    },
   };
 }

@@ -7,6 +7,7 @@ import { ExportPanel } from './ExportPanel';
 import { LayerPanel } from './LayerPanel';
 import { PlayPanel } from './PlayPanel';
 import { PresetsPanel } from './PresetsPanel';
+import { TimelinePanel } from './TimelinePanel';
 import { ReactivePanel } from './ReactivePanel';
 import { RendererPanel } from './RendererPanel';
 import { TracerPanel } from './TracerPanel';
@@ -23,6 +24,7 @@ import {
   selectPresetsPanelProps,
   selectReactivePanelProps,
   selectRendererPanelProps,
+  selectTimelinePanelProps,
   selectTracerPanelProps,
   selectUpscalePanelProps,
   selectViewportPanelProps,
@@ -48,6 +50,7 @@ export const NunifOverlay = memo(function NunifOverlay({ collapsed, onToggleColl
   // Spreading the whole bag (`<TracerPanel {...props} />`) made every panel's
   // `memo` miss on every unrelated change.
   const playProps = selectPlayPanelProps(props);
+  const timelineProps = selectTimelinePanelProps(props);
   const rendererProps = selectRendererPanelProps(props);
   const layerProps = selectLayerPanelProps(props);
   const tracerProps = selectTracerPanelProps(props);
@@ -101,6 +104,7 @@ export const NunifOverlay = memo(function NunifOverlay({ collapsed, onToggleColl
       </div>
 
       <PlayPanel {...playProps} />
+      <TimelinePanel {...timelineProps} />
 
       <CollapsibleSection
         id="renderer"

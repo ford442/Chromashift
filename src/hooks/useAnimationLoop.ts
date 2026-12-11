@@ -49,7 +49,15 @@ function buildRenderLoopInput(state: ChromashiftState, running: boolean): Render
     layout,
     compareB,
     hud: { enabled: state.output.performanceHudEnabled, autoDegrade: state.output.performanceAutoDegrade },
+    timeline: renderLoopTimeline(state),
   };
+}
+
+/** The timeline the service should sample: none while stopped, so a stopped session draws exactly its pose. */
+function renderLoopTimeline(state: ChromashiftState): RenderLoopInput['timeline'] {
+  const { document, transport, positionMs, epoch } = state.timeline;
+  if (!document || transport === 'stopped') return null;
+  return { document, playing: transport === 'playing', positionMs, epoch };
 }
 
 /**
@@ -89,6 +97,7 @@ export function useAnimationLoop(refs: ChromashiftRefs, store: ChromashiftStore)
       if (telemetry.frameHistory) renderTelemetry.setFrameTimeHistory(telemetry.frameHistory);
       if (telemetry.overBudget !== undefined) renderTelemetry.setPerformanceBudgetExceeded(telemetry.overBudget);
       if (telemetry.liveLuminance !== undefined) renderTelemetry.setLiveLuminance(telemetry.liveLuminance);
+      if (telemetry.timelineMs !== undefined) renderTelemetry.setTimelinePosition(telemetry.timelineMs);
     });
     const offDegrade = host.on('perf-degrade', () => actions.applyPerformanceDegrade());
     return () => {

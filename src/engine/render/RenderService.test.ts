@@ -7,7 +7,10 @@ import type { ChromashiftRenderer } from '../types/RendererContracts';
 import type { RendererState } from '../types/RendererState';
 import type { WebGpuProbeResult } from '../webgpu/webgpuProbe';
 import type { RpcHandlerContext } from '../workers/rpc';
-import type { RenderBootRequest, RenderEvents } from './protocol';
+import type { RenderBootRequest, RenderEvents, RenderLoopInput } from './protocol';
+import { buildRendererState } from '../buildRendererState';
+import { createInitialState } from '../../state/defaults';
+import type { TimelineDocument } from '../timeline/timeline';
 import { RenderService } from './RenderService';
 
 /** A scheduler that never fires: the tests step the clock offline. */
@@ -358,6 +361,86 @@ describe('RenderService', () => {
       await pending;
       expect(renderer.setClassificationMaskTexture).not.toHaveBeenCalled();
       expect(masks[0]!.destroy).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('the keyframe timeline', () => {
+    const RAMP: TimelineDocument = {
+      durationMs: 2000,
+      loop: false,
+      tracks: [{
+        target: 'tracers.aboveIntensity',
+        keys: [{ t: 0, value: 0, interp: 'linear' }, { t: 2, value: 1, interp: 'linear' }],
+      }],
+    };
+
+    function loopInput(timeline: RenderLoopInput['timeline']): RenderLoopInput {
+      const state = createInitialState();
+      return {
+        running: true,
+        fps: 10,
+        extensions: [0, 0, 0],
+        reactive: false,
+        main: buildRendererState(state, [0, 0, 0]),
+        colorProfile: null,
+        layout: 'single',
+        compareB: null,
+        hud: { enabled: false, autoDegrade: false },
+        timeline,
+      };
+    }
+
+    async function session() {
+      const s = service();
+      await s.handlers.boot(bootRequest(), CTX);
+      s.clock.enterOffline(0);
+      const drawn: number[] = [];
+      s.renderer.render.mockImplementation((frame: RendererState) => { drawn.push(frame.tracerAboveIntensity!); });
+      const frames = async (n: number) => {
+        drawn.length = 0;
+        for (let i = 0; i < n; i += 1) await s.clock.step(100);
+        return [...drawn];
+      };
+      return { ...s, frames };
+    }
+
+    it('plays on its own clock, one frame interval per drawn frame, into the frame it owns', async () => {
+      const { handlers, frames, events } = await session();
+      void handlers['set-loop'](loopInput({ document: RAMP, playing: true, positionMs: 0, epoch: 1 }), CTX);
+      const drawn = await frames(5);
+      [0, 0.05, 0.1, 0.15, 0.2].forEach((value, i) => expect(drawn[i]).toBeCloseTo(value, 12));
+      // The position goes to the page as telemetry, never as a store update.
+      expect(events.some((e) => e.event === 'telemetry' && typeof (e.payload as { timelineMs?: number }).timelineMs === 'number')).toBe(true);
+    });
+
+    it('re-seats the playhead only when the transport epoch changes', async () => {
+      const { handlers, frames } = await session();
+      void handlers['set-loop'](loopInput({ document: RAMP, playing: true, positionMs: 0, epoch: 1 }), CTX);
+      await frames(4);
+      // An unrelated store update re-posts the same epoch: playback carries on.
+      void handlers['set-loop'](loopInput({ document: RAMP, playing: true, positionMs: 0, epoch: 1 }), CTX);
+      expect((await frames(1))[0]).toBeCloseTo(0.2, 12);
+      // A seek (paused) holds the pose there.
+      void handlers['set-loop'](loopInput({ document: RAMP, playing: false, positionMs: 1000, epoch: 2 }), CTX);
+      expect(await frames(3)).toEqual([0.5, 0.5, 0.5]);
+    });
+
+    it('a one-shot document holds its end, and play from the end starts over', async () => {
+      const { handlers, frames } = await session();
+      void handlers['set-loop'](loopInput({ document: RAMP, playing: true, positionMs: 1900, epoch: 1 }), CTX);
+      expect(await frames(4)).toEqual([0.95, 1, 1, 1]);
+      void handlers['set-loop'](loopInput({ document: RAMP, playing: true, positionMs: 2000, epoch: 2 }), CTX);
+      expect((await frames(1))[0]).toBe(0);
+    });
+
+    it('without a timeline (stopped) the frame is the pose', async () => {
+      const { handlers, frames, events } = await session();
+      void handlers['set-loop'](loopInput({ document: RAMP, playing: true, positionMs: 1000, epoch: 1 }), CTX);
+      await frames(1);
+      void handlers['set-loop'](loopInput(null), CTX);
+      expect(await frames(2)).toEqual([0.85, 0.85]);
+      const positions = events.filter((e) => e.event === 'telemetry' && 'timelineMs' in (e.payload as object));
+      expect(positions.at(-1)).toEqual({ event: 'telemetry', payload: { timelineMs: null } });
     });
   });
 

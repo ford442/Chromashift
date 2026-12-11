@@ -8,7 +8,7 @@ import {
   type StoredPreset,
 } from '../state/presetLibrary';
 import { PRESET_URL_PARAM, buildPresetUrl, encodeSettingsParam } from '../state/presetUrl';
-import { deserializeSettings, settingsToJson } from '../state/serializeSettings';
+import { deserializeSettings, settingsToJson, timelineFitsShareUrl } from '../state/serializeSettings';
 import type { ChromashiftStore } from './useChromashiftStore';
 
 export function usePresets(store: ChromashiftStore) {
@@ -86,7 +86,9 @@ export function usePresets(store: ChromashiftStore) {
     }
     try {
       await navigator.clipboard.writeText(url);
-      setPresetStatus('Share URL copied to clipboard');
+      setPresetStatus(timelineFitsShareUrl(snapshot)
+        ? 'Share URL copied to clipboard'
+        : 'Share URL copied without the timeline (too long for a URL) — export the preset file to keep it');
       setPresetError(null);
     } catch {
       setPresetError('Could not access the clipboard — the preset URL is in the address bar.');

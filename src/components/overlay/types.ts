@@ -227,8 +227,15 @@ export interface ReactivePanelProps {
   onRemoveMidiBinding: (param: import('../../state/params').ParamPath) => void;
 }
 
+export interface TimelinePanelProps {
+  timeline: import('../../state/types').TimelineSlice;
+  onTimelineTransport: (transport: import('../../state/types').TimelineTransport, positionMs?: number) => void;
+  onTimelineLoopChange: (loop: boolean) => void;
+}
+
 export type OverlayProps =
   PlayPanelProps &
+  TimelinePanelProps &
   RendererPanelProps &
   LayerPanelProps &
   TracerPanelProps &

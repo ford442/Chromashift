@@ -38,9 +38,10 @@ export function encodeSettingsParam(state: ChromashiftState): string {
   // bloat the query string. Recipients resolve built-ins directly and user
   // profiles from their own library; unknown ids fall back to Classic.
   // `compactLayers` keeps a default three-layer share URL the same length it
-  // was before the count became a session parameter.
+  // was before the count became a session parameter. A timeline longer than
+  // the URL budget stays in the preset file (`timelineFitsShareUrl`).
   return toBase64Url(JSON.stringify(
-    serializeSettings(state, { embedColorProfile: false, compactLayers: true }),
+    serializeSettings(state, { embedColorProfile: false, compactLayers: true, timelineBudget: true }),
   ));
 }
 

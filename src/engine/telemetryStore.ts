@@ -50,6 +50,8 @@ const performanceBudgetExceededSlice = createSlice<boolean>(false);
 const collisionStatsSlice = createSlice<CollisionStats>({ ...DEFAULT_COLLISION_STATS });
 /** The live source's measured luminance (`engine/live/liveLuminance.ts`), `null` without one. */
 const liveLuminanceSlice = createSlice<number | null>(null);
+/** Where a playing timeline is (ms into its document), published by the render service; `null` when none plays. */
+const timelinePositionSlice = createSlice<number | null>(null);
 
 /** Imperative writers — called from the render loop / pollers, never from React render. */
 export const renderTelemetry = {
@@ -60,7 +62,18 @@ export const renderTelemetry = {
   setPerformanceBudgetExceeded: performanceBudgetExceededSlice.set,
   setCollisionStats: collisionStatsSlice.set,
   setLiveLuminance: liveLuminanceSlice.set,
+  setTimelinePosition: timelinePositionSlice.set,
 };
+
+/** The last published playing position, for a pause to stop where the picture is (not a hook). */
+export function currentTimelinePosition(): number | null {
+  return timelinePositionSlice.get();
+}
+
+/** The playing timeline's position — only the transport readout subscribes, so nothing else re-renders. */
+export function useTimelinePosition(): number | null {
+  return useSyncExternalStore(timelinePositionSlice.subscribe, timelinePositionSlice.get);
+}
 
 /**
  * Live per-layer rotation angle (deg). Only the rotary-knob readouts need this.

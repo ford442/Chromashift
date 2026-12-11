@@ -10,6 +10,7 @@ import type { CompareViewState } from '../engine/compareViews';
 import type { ColorProfile } from '../engine/color/colorProfile';
 import type { MotionMode } from '../engine/motionModes';
 import type { ReactiveSlice } from '../engine/reactive/types';
+import type { TimelineDocument } from '../engine/timeline/timeline';
 export type { MotionMode } from '../engine/motionModes';
 
 export type DisplayColorSpace = import('../engine/gpu/gpuOptions').DisplayColorSpace;
@@ -213,6 +214,34 @@ export interface UiSlice {
   compareView: CompareViewState;
 }
 
+/**
+ * `stopped` applies nothing and rewinds; `paused` holds the pose at
+ * `positionMs` (a seek while stopped pauses there); `playing` advances on the
+ * render service's clock. Stopped is the default and what every preset load
+ * lands on, so a shared document never starts performing by itself.
+ */
+export type TimelineTransport = 'stopped' | 'playing' | 'paused';
+
+/**
+ * The session's keyframe timeline (schema v9) and its transport.
+ *
+ * Only transport changes (play, pause, stop, seek, a new document) are store
+ * updates. The playing position is never dispatched: the render service
+ * advances it per frame and publishes it to `telemetryStore` like the angles.
+ */
+export interface TimelineSlice {
+  document: TimelineDocument | null;
+  transport: TimelineTransport;
+  /** Playhead at the last transport change (ms into the document). */
+  positionMs: number;
+  /**
+   * Bumped on every transport change, so the render service re-seats its
+   * playhead at `positionMs` exactly once per change and not on every
+   * unrelated store update.
+   */
+  epoch: number;
+}
+
 export interface ChromashiftState {
   media: MediaSlice;
   layers: LayersSlice;
@@ -221,4 +250,5 @@ export interface ChromashiftState {
   engine: EngineSlice;
   ui: UiSlice;
   reactive: ReactiveSlice;
+  timeline: TimelineSlice;
 }

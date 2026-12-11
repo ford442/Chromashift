@@ -5,6 +5,7 @@ import { createMediaActions } from './mediaActions';
 import { createOutputActions } from './outputActions';
 import { createReactiveActions } from './reactiveActions';
 import { createSettingsActions } from './settingsActions';
+import { createTimelineActions } from './timelineActions';
 import { createTracersActions } from './tracersActions';
 import { createUiActions } from './uiActions';
 import type { ChromashiftDispatch } from './types';
@@ -23,6 +24,7 @@ export function createChromashiftActions(dispatch: ChromashiftDispatch) {
     ...createUiActions(dispatch),
     ...createCompareActions(dispatch),
     ...createReactiveActions(dispatch),
+    ...createTimelineActions(dispatch),
   };
 }
 

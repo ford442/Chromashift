@@ -1,6 +1,8 @@
 import { buildRendererState } from '../buildRendererState';
 import { FrameClock } from '../frame/FrameClock';
 import { advanceAngles } from '../math/rotation';
+import { applyTimelinePatchToState } from '../timeline/applyToState';
+import { sampleTimeline } from '../timeline/timeline';
 import type { ExportRenderer, ExportFrameResult } from '../types/RendererContracts';
 import type { ChromashiftState } from '../../state/types';
 import type { VideoExportRequest } from './VideoExporter';
@@ -24,6 +26,11 @@ export interface ExportFrameYield {
  * frame is rendered by a `render`-phase task, after whatever `input` /
  * `sources` / `modulate` tasks the live session has registered — the same
  * phases, in the same order, as a live frame.
+ *
+ * When the session has a keyframe timeline, frame `n` is rendered from the
+ * pose with the timeline sampled at `n / fps` seconds laid over it — from the
+ * start of the document, whatever the live transport is doing, so an export
+ * is the same file every time. The spin rates it samples drive the angles.
  */
 export async function* exportVideoFrameLoop(
   renderer: ExportRenderer,
@@ -34,11 +41,13 @@ export async function* exportVideoFrameLoop(
 ): AsyncGenerator<ExportFrameYield> {
   let angles = resolveStartAngles(state, liveAngles, request.usePresetAngles);
   let frameResult: ExportFrameResult | null = null;
+  const timeline = state.timeline?.document ?? null;
+  let frameState = state;
 
   const clock = request.clock ?? new FrameClock();
   const exitOffline = clock.enterOffline(typeof performance !== 'undefined' ? performance.now() : 0);
   const unregister = clock.register('render', async () => {
-    const exportState = buildRendererState(state, angles, {
+    const exportState = buildRendererState(frameState, angles, {
       paused: false,
       mainViewMode: 0,
       viewportQuarterZoom: false,
@@ -66,6 +75,9 @@ export async function* exportVideoFrameLoop(
       }
 
       frameResult = null;
+      if (timeline) {
+        frameState = applyTimelinePatchToState(state, sampleTimeline(timeline, (frame * 1000) / dims.fps));
+      }
       await clock.step(1000 / dims.fps);
       if (!frameResult) {
         throw new Error(`Failed to render export frame ${frame + 1}/${dims.totalFrames}.`);
@@ -73,7 +85,7 @@ export async function* exportVideoFrameLoop(
 
       yield { frameResult, frameIndex: frame };
 
-      angles = advanceAngles(angles, state.layers.extensions, dims.fps);
+      angles = advanceAngles(angles, frameState.layers.extensions, dims.fps);
       request.onProgress?.(frame + 1, dims.totalFrames);
 
       if (frame % 2 === 1) {

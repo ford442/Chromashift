@@ -23,7 +23,7 @@ describe('presetLibrary', () => {
   it('round-trips a saved preset', () => {
     saveStoredPreset('  mine ', createInitialState());
     expect(listStoredPresets().map((preset) => preset.name)).toEqual(['mine']);
-    expect(getStoredPreset('mine')?.document.version).toBe(8);
+    expect(getStoredPreset('mine')?.document.version).toBe(9);
   });
 
   it('hands back the decoded document, not the raw stored one', () => {
