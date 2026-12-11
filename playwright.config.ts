@@ -72,8 +72,8 @@ const DEV_PROJECTS = [
   },
   // WebGPU in Firefox and WebKit (#228): the smoke and the executor specs,
   // on each browser's default WebGPU exposure. Where the build exposes no
-  // `navigator.gpu` (Playwright's Linux builds, today) each test skips on
-  // `webgpuProbe.stage` (`waitForWebGPU`), and the frame goldens, which are
+  // `navigator.gpu`, or Firefox explicitly blocklists WebGPU, each test skips
+  // (`waitForWebGPU`), and the frame goldens, which are
   // SwiftShader's, become a content check. Non-blocking in CI.
   {
     name: 'firefox',

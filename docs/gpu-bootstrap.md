@@ -362,8 +362,10 @@ already handled:
 
 Playwright's `firefox` and `webkit` projects run `webgpu-smoke.spec.ts` and
 `graph-executor.spec.ts` on each browser's default WebGPU exposure. A test
-skips only when the build exposes no `navigator.gpu`
-(`webgpuProbe.stage === 'navigator-gpu'`), and the SwiftShader frame goldens
+skips when the build exposes no `navigator.gpu`
+(`webgpuProbe.stage === 'navigator-gpu'`) or Firefox explicitly reports that
+WebGPU is disabled by its blocklist. Other adapter and device failures remain
+failures, and the SwiftShader frame goldens
 become a content check there. In CI they run where the browsers ship WebGPU:
 Firefox on `windows-latest`, WebKit on `macos-latest`. Both are non-blocking
 until they have been green twice. Playwright's Linux builds expose no
