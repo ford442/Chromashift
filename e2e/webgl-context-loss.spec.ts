@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { primeOverlaySections } from './helpers/overlaySections';
+import { stubMinimalCorpus } from './helpers/mockCorpus';
 import { waitForWebGL } from './helpers/renderer';
+import { STRUCTURED_FIXTURE_PNG } from './helpers/structuredFixture';
 
 /**
  * `webglcontextlost` raises the recoverable overlay WebGPU's `device.lost`
@@ -12,6 +14,14 @@ import { waitForWebGL } from './helpers/renderer';
  */
 
 const OVERLAY = 'WebGL context lost — rendering has stopped.';
+
+test.beforeEach(async ({ page }) => {
+  await stubMinimalCorpus(page);
+  await page.route('**/e2e-fixture.png', (route) => route.fulfill({
+    contentType: 'image/png',
+    body: STRUCTURED_FIXTURE_PNG,
+  }));
+});
 
 async function loseContext(page: Page, action: 'loseContext' | 'restoreContext'): Promise<void> {
   await page.evaluate((call) => {
