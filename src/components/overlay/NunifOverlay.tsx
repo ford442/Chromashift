@@ -67,7 +67,7 @@ export const NunifOverlay = memo(function NunifOverlay({ collapsed, onToggleColl
       id={CONTROLS_PANEL_ID}
       data-region="panel"
       aria-label="Controls"
-      className="z-50 w-[min(24rem,100vw)] bg-zinc-950/95 backdrop-blur-xl border-r border-amber-500/20 text-white p-4 select-none overflow-y-auto overflow-x-hidden rounded-r-xl shadow-[0_0_60px_rgba(0,0,0,0.8),0_0_30px_rgba(245,158,11,0.15)] space-y-4 max-sm:fixed max-sm:inset-y-0 max-sm:left-0 max-sm:rounded-none sm:col-start-1 sm:row-start-1 sm:row-span-5 sm:self-center sm:max-h-[calc(100%-1rem)]"
+      className="z-50 w-[min(24rem,100vw)] bg-zinc-950/95 backdrop-blur-xl border-r border-amber-500/20 text-white p-4 select-none overflow-y-auto overflow-x-hidden rounded-r-xl shadow-[0_0_60px_rgba(0,0,0,0.8),0_0_30px_rgba(245,158,11,0.15)] space-y-4 max-sm:fixed max-sm:inset-y-0 max-sm:left-0 max-sm:rounded-none sm:col-start-1 sm:row-start-1 sm:row-span-6 sm:self-center sm:max-h-[calc(100%-1rem)]"
     >
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-mono font-bold tracking-widest text-amber-300 uppercase drop-shadow-[0_0_6px_rgba(251,191,36,0.6)]">

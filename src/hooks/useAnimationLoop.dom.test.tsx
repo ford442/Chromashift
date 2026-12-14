@@ -189,3 +189,71 @@ describe('useAnimationLoop through the in-process render host', () => {
     expect(host.currentAngles()[1]).toBe(42);
   });
 });
+
+describe('useAnimationLoop with a timeline', () => {
+  const RAMP = {
+    durationMs: 1000,
+    loop: false,
+    tracks: [{
+      path: 'tracers.aboveIntensity' as const,
+      keys: [
+        { timeMs: 0, value: 0, easing: 'linear' as const },
+        { timeMs: 1000, value: 1, easing: 'linear' as const },
+      ],
+    }],
+  };
+
+  it('registers nothing for a stopped timeline, and draws the session’s own values', async () => {
+    const { result, clock, frames, step } = await ready();
+    act(() => result.current.store.dispatch({ type: 'timeline/setDocument', document: RAMP }));
+    expect(clock.describe().input).toEqual([]);
+    await step(100);
+    expect(frames.at(-1)?.tracerAboveIntensity).toBe(result.current.store.state.tracers.aboveIntensity);
+  });
+
+  it('plays the timeline on the frame clock and pauses on its last frame', async () => {
+    const { result, clock, frames, step } = await ready();
+    const { dispatch } = result.current.store;
+    act(() => dispatch({ type: 'timeline/setDocument', document: RAMP }));
+    act(() => dispatch({ type: 'timeline/transport', transport: 'playing' }));
+    expect(clock.describe()).toMatchObject({ input: ['timeline-clock'], sources: ['timeline-forward'] });
+
+    await step(500);
+    expect(frames.at(-1)?.tracerAboveIntensity).toBeCloseTo(0.5, 9);
+
+    await step(600);
+    expect(result.current.store.state.timeline).toMatchObject({ transport: 'paused', positionMs: 1000 });
+    expect(clock.describe().input).toEqual([]);
+    await step(100);
+    expect(frames.at(-1)?.tracerAboveIntensity).toBe(1);
+  });
+
+  it('a knob moved during playback wins over the track until the next play', async () => {
+    const { result, frames, step } = await ready();
+    const { dispatch } = result.current.store;
+    act(() => dispatch({ type: 'timeline/setDocument', document: RAMP }));
+    act(() => dispatch({ type: 'timeline/transport', transport: 'playing' }));
+    await step(200);
+    act(() => dispatch({ type: 'param/set', path: 'tracers.aboveIntensity', value: 0.9 }));
+    await step(200);
+    expect(frames.at(-1)?.tracerAboveIntensity).toBe(0.9);
+
+    act(() => dispatch({ type: 'timeline/transport', transport: 'playing', positionMs: 0 }));
+    await step(250);
+    expect(frames.at(-1)?.tracerAboveIntensity).toBeCloseTo(0.25, 9);
+  });
+
+  it('records a key at the playhead when a control moves while armed', async () => {
+    const { result, step } = await ready();
+    const { dispatch } = result.current.store;
+    act(() => dispatch({ type: 'timeline/setDocument', document: RAMP }));
+    act(() => dispatch({ type: 'timeline/setRecordArmed', armed: true }));
+    act(() => dispatch({ type: 'timeline/transport', transport: 'paused', positionMs: 400 }));
+    await step(16);
+    act(() => dispatch({ type: 'param/set', path: 'output.stampBoost', value: 3 }));
+    expect(result.current.store.state.timeline.document?.tracks[1]).toEqual({
+      path: 'output.stampBoost',
+      keys: [{ timeMs: 400, value: 3, easing: 'linear' }],
+    });
+  });
+});

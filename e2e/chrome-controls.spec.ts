@@ -106,7 +106,7 @@ test.describe('control panel collapse (#270)', () => {
     await openPhone(page);
     await toggle(page, 'Show controls').click();
     await expect(page.locator('[data-region="panel"]')).toBeVisible();
-    for (const region of ['topbar', 'bottombar', 'previews']) {
+    for (const region of ['topbar', 'bottombar', 'timeline', 'previews']) {
       await expect(page.locator(`[data-region="${region}"]`), region).toHaveCSS('visibility', 'hidden');
     }
   });

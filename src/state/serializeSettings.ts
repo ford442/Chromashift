@@ -9,6 +9,7 @@ import {
   DEFAULT_MOTION_MODE,
   DEFAULT_MOTION_THRESHOLD,
 } from '../engine/motionModes';
+import type { Timeline } from '../engine/timeline/types';
 import { decode, formatIssues, type SchemaIssue } from './schemaFields';
 import {
   rawSettingsSchema,
@@ -19,14 +20,15 @@ import {
 /**
  * Current preset schema.
  *
- * v5 added the tracer motion term, v6 is reserved for the timeline work
- * (issue #153), v7 is the variable layer count, and v8 the opt-in Canvas HDR
- * flag (`viewport.canvasHdr`). v6 is listed as supported so a document written
- * by that branch still loads here: the layer migration below treats anything
- * before v7 identically.
+ * v5 added the tracer motion term, v6 was reserved for the timeline work
+ * (issue #153, closed unbuilt), v7 is the variable layer count, v8 the opt-in
+ * Canvas HDR flag (`viewport.canvasHdr`), and v9 the performance timeline
+ * (`settings.timeline`, #224 — see docs/PRESETS.md#timeline). v6 is listed as
+ * supported so a document written by that branch still loads here: the layer
+ * migration below treats anything before v7 identically.
  */
-export const SETTINGS_SCHEMA_VERSION = 8 as const;
-export const SUPPORTED_SETTINGS_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+export const SETTINGS_SCHEMA_VERSION = 9 as const;
+export const SUPPORTED_SETTINGS_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 /** First schema version that carries `layers.count` and variable-length arrays. */
 const LAYER_COUNT_SCHEMA_VERSION = 7;
@@ -160,7 +162,7 @@ function migrateCanvasHdr(
 }
 
 /**
- * Normalize a decoded v1–v8 document to the current schema. The input has
+ * Normalize a decoded v1–v9 document to the current schema. The input has
  * already been through {@link rawSettingsSchema}, so every field here is
  * present-and-valid or absent; the migrations only move and default.
  */
@@ -203,6 +205,8 @@ export function migrateToLatest(doc: RawSettingsDocument): ChromashiftSettingsDo
         kioskUiHidden: settings.kiosk?.kioskUiHidden ?? false,
         kioskAttractMode: settings.kiosk?.kioskAttractMode ?? false,
       },
+      // v9 added the timeline; anything older is a pose with no performance.
+      timeline: settings.timeline ?? null,
     },
   };
 }
@@ -227,7 +231,7 @@ export function serializeSettings(
   state: ChromashiftState,
   options: SerializeSettingsOptions = {},
 ): ChromashiftSettingsDocument {
-  const { layers, tracers, output, engine, ui, reactive } = state;
+  const { layers, tracers, output, engine, ui, reactive, timeline } = state;
   const embedColorProfile = options.embedColorProfile !== false;
   const { count, ...layersWithoutCount } = layers;
   const layersPreset = options.compactLayers === true && count === CANONICAL_LAYER_COUNT
@@ -293,7 +297,21 @@ export function serializeSettings(
         kioskUiHidden: ui.kioskUiHidden,
         kioskAttractMode: ui.kioskAttractMode,
       },
+      // The document only: transport (playing, playhead, record arm) is session
+      // state, and a loaded preset always starts stopped.
+      timeline: timeline.document ? cloneTimeline(timeline.document) : null,
     },
+  };
+}
+
+function cloneTimeline(timeline: Timeline): Timeline {
+  return {
+    durationMs: timeline.durationMs,
+    loop: timeline.loop,
+    tracks: timeline.tracks.map((track) => ({
+      path: track.path,
+      keys: track.keys.map((key) => ({ timeMs: key.timeMs, value: key.value, easing: key.easing })),
+    })),
   };
 }
 

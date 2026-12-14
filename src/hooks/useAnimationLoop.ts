@@ -5,9 +5,14 @@ import { resolveColorProfile } from '../engine/color/colorProfileLibrary';
 import { effectiveLayerScaleForMultiView, isTwoSlotCompareLayout } from '../engine/compareViews';
 import type { RenderLoopInput } from '../engine/render/protocol';
 import { renderTelemetry } from '../engine/telemetryStore';
+import { timelineClock } from '../engine/timeline/timelineClock';
+import { getParam } from '../state/params';
 import { applySettingsToState } from '../state/chromashiftReducer';
 import type { ChromashiftState } from '../state/types';
 import type { ChromashiftRefs, ChromashiftStore } from './useChromashiftStore';
+
+/** Keys recorded while playing snap to this grid (ms). */
+const RECORD_GRID_MS = 50;
 
 /** The profile the main frame's LUT is baked from, or `null` for Classic (no LUT). */
 function profileLutSource(state: ChromashiftState): RenderLoopInput['colorProfile'] {
@@ -64,11 +69,55 @@ export function useAnimationLoop(refs: ChromashiftRefs, store: ChromashiftStore)
   const { state, actions } = store;
   const running = state.engine.gpuReady && !state.ui.exportingVideo;
   const reactiveEnabled = state.reactive.enabled;
-  const { renderHostRef, reactiveModRef, frameClockRef } = refs;
+  const timelinePlaying = state.timeline.transport === 'playing' && state.timeline.document !== null;
+  const { renderHostRef, reactiveModRef, frameClockRef, timelinePlayerRef, renderStateRef } = refs;
 
+  // On every store change: bring the timeline player in step (transport,
+  // manual overrides, record), then post what to draw — the store's state with
+  // the timeline applied at the playhead.
   useEffect(() => {
-    renderHostRef.current.setLoop(buildRenderLoopInput(state, running));
-  }, [renderHostRef, state, running]);
+    const player = timelinePlayerRef.current;
+    const now = frameClockRef.current.now();
+    const { moved } = player.update(state, now);
+    if (state.timeline.recordArmed && moved.length > 0) {
+      // A drag during playback writes on every store change; a 50 ms grid
+      // merges those into one key per slot. Paused, the key lands exactly.
+      const position = player.positionMs(now);
+      const timeMs = player.playing ? Math.round(position / RECORD_GRID_MS) * RECORD_GRID_MS : position;
+      for (const path of moved) {
+        const value = getParam(state, path);
+        if (value !== undefined) actions.dispatch({ type: 'timeline/upsertKey', path, timeMs, value });
+      }
+    }
+    timelineClock.publish(player.positionMs(now));
+    renderHostRef.current.setLoop(buildRenderLoopInput(player.effectiveState(state, now), running));
+  }, [renderHostRef, timelinePlayerRef, frameClockRef, state, running, actions]);
+
+  // While the timeline plays: advance the playhead each frame (`input`, so
+  // reactive input in the same phase reads this frame's performance through
+  // the player's cache) and post the frame's state before `modulate` (`sources`).
+  // A non-looping play that runs off the end pauses on its last frame.
+  useEffect(() => {
+    if (!running || !timelinePlaying) return;
+    const clock = frameClockRef.current;
+    const player = timelinePlayerRef.current;
+    const host = renderHostRef.current;
+    let ended = false;
+    const unregisterClock = clock.register('input', ({ now }) => {
+      timelineClock.publish(player.positionMs(now));
+      if (!ended && player.ended(now)) {
+        ended = true;
+        actions.dispatch({ type: 'timeline/transport', transport: 'paused', positionMs: player.durationMs });
+      }
+    }, 'timeline-clock');
+    const unregisterForward = clock.register('sources', ({ now }) => {
+      host.setLoop(buildRenderLoopInput(player.effectiveState(renderStateRef.current, now), true));
+    }, 'timeline-forward');
+    return () => {
+      unregisterClock();
+      unregisterForward();
+    };
+  }, [running, timelinePlaying, frameClockRef, timelinePlayerRef, renderHostRef, renderStateRef, actions]);
 
   // Unmounted: nothing draws until a loop owner asks again.
   useEffect(() => {

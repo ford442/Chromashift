@@ -7,7 +7,7 @@ import {
   saveStoredPreset,
   type StoredPreset,
 } from '../state/presetLibrary';
-import { PRESET_URL_PARAM, buildPresetUrl, encodeSettingsParam } from '../state/presetUrl';
+import { PRESET_URL_PARAM, buildShareUrl } from '../state/presetUrl';
 import { deserializeSettings, settingsToJson } from '../state/serializeSettings';
 import type { ChromashiftStore } from './useChromashiftStore';
 
@@ -75,19 +75,25 @@ export function usePresets(store: ChromashiftStore) {
 
   const handleCopyPresetUrl = useCallback(async () => {
     const snapshot = getState();
-    const url = buildPresetUrl(snapshot, window.location.href);
+    const { url, timelineOmitted } = buildShareUrl(snapshot, window.location.href);
     // Keep the address bar in sync so a plain reload restores this look too.
     try {
       const current = new URL(window.location.href);
-      current.searchParams.set(PRESET_URL_PARAM, encodeSettingsParam(snapshot));
+      current.searchParams.set(PRESET_URL_PARAM, new URL(url).searchParams.get(PRESET_URL_PARAM) ?? '');
       window.history.replaceState(null, '', current.toString());
     } catch {
       // history can be unavailable in embedded contexts; the copy still works
     }
     try {
       await navigator.clipboard.writeText(url);
-      setPresetStatus('Share URL copied to clipboard');
-      setPresetError(null);
+      if (timelineOmitted) {
+        // A warning, not a failure: the look is shared, the performance is not.
+        setPresetError('Share URL copied without the timeline — it is too long for a URL. Export a preset file to share it.');
+        setPresetStatus('Share URL copied (preset only)');
+      } else {
+        setPresetStatus('Share URL copied to clipboard');
+        setPresetError(null);
+      }
     } catch {
       setPresetError('Could not access the clipboard — the preset URL is in the address bar.');
     }

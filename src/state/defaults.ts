@@ -11,7 +11,7 @@ import {
 import { CANONICAL_LAYER_COUNT } from '../engine/graph/layerSpecs';
 import type { ExportPassMode } from '../engine/types/RendererContracts';
 import type { RendererState } from '../engine/types/RendererState';
-import type { ChromashiftState, PerLayer } from './types';
+import type { ChromashiftState, PerLayer, TimelineSlice } from './types';
 import type { CompareViewState } from '../engine/compareViews';
 
 /** Session defaults that are also what a renderer assumes when the field is absent. */
@@ -280,5 +280,18 @@ export function createInitialState(): ChromashiftState {
       audioSensitivity: 1,
       audioLevels: { ...DEFAULT_AUDIO_LEVELS },
     },
+    timeline: createDefaultTimelineSlice(),
+  };
+}
+
+function createDefaultTimelineSlice(): TimelineSlice {
+  return {
+    document: null,
+    transport: 'stopped',
+    positionMs: 0,
+    revision: 0,
+    take: 0,
+    recordArmed: false,
+    forceLoop: false,
   };
 }
