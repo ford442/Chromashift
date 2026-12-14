@@ -141,12 +141,17 @@ function collectGpuErrors(page: Page): string[] {
   return errors;
 }
 
-async function openScene(page: Page, target: string): Promise<void> {
+async function openScene(
+  page: Page,
+  target: string,
+  /** Off for tests that read or drive the controls panel, which the goldens hide. */
+  { hideChrome = true }: { hideChrome?: boolean } = {},
+): Promise<void> {
   await installGpuCanvasReadback(page);
   await stubMinimalCorpus(page);
   await stubStructuredFixture(page);
   await setE2eViewport(page);
-  await hideChromeForFrameGoldens(page);
+  if (hideChrome) await hideChromeForFrameGoldens(page);
   await page.goto(target);
   await waitForWebGPU(page);
   await page.waitForTimeout(SETTLE_MS);
@@ -286,7 +291,7 @@ test.describe('pass-graph executor', () => {
 
   test('the frozen-scene preset is applied at all', async ({ page }) => {
     test.setTimeout(90_000);
-    await openScene(page, url('1'));
+    await openScene(page, url('1'), { hideChrome: false });
     await expect(page.getByText('NUNIF Controls')).toBeVisible();
 
     // Reads an applied value out of the UI rather than inferring one from
@@ -485,7 +490,7 @@ test.describe('pass-graph executor', () => {
     test('switching the term on and off compiles each variant once', async ({ page }) => {
       test.setTimeout(120_000);
       await primeOverlaySections(page, { tracer: true });
-      await openScene(page, url('1'));
+      await openScene(page, url('1'), { hideChrome: false });
       expect(await page.evaluate(() => window.passGraphCompileCount)).toBe(1);
 
       const select = page.getByTestId('tracer-motion-mode');
