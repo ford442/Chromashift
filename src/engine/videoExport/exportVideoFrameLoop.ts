@@ -1,6 +1,7 @@
 import { buildRendererState } from '../buildRendererState';
 import { FrameClock } from '../frame/FrameClock';
 import { advanceAngles } from '../math/rotation';
+import { applyTimeline } from '../timeline/evaluate';
 import type { ExportRenderer, ExportFrameResult } from '../types/RendererContracts';
 import type { ChromashiftState } from '../../state/types';
 import type { VideoExportRequest } from './VideoExporter';
@@ -24,6 +25,13 @@ export interface ExportFrameYield {
  * frame is rendered by a `render`-phase task, after whatever `input` /
  * `sources` / `modulate` tasks the live session has registered — the same
  * phases, in the same order, as a live frame.
+ *
+ * With a timeline in `state`, frame `i` renders the session with the
+ * timeline applied at `timelineStartMs + i × 1000 / fps` ({@link exportFrameState})
+ * — a time derived from the frame index, never the wall clock, so an export is
+ * deterministic and samples exactly the values the live player shows at that
+ * playhead. Manual overrides from a live take are not exported: the file is
+ * the authored performance.
  */
 export async function* exportVideoFrameLoop(
   renderer: ExportRenderer,
@@ -34,11 +42,14 @@ export async function* exportVideoFrameLoop(
 ): AsyncGenerator<ExportFrameYield> {
   let angles = resolveStartAngles(state, liveAngles, request.usePresetAngles);
   let frameResult: ExportFrameResult | null = null;
+  let frameIndex = 0;
+  let frameState = state;
 
   const clock = request.clock ?? new FrameClock();
   const exitOffline = clock.enterOffline(typeof performance !== 'undefined' ? performance.now() : 0);
   const unregister = clock.register('render', async () => {
-    const exportState = buildRendererState(state, angles, {
+    frameState = exportFrameState(state, frameIndex, dims.fps, request.timelineStartMs);
+    const exportState = buildRendererState(frameState, angles, {
       paused: false,
       mainViewMode: 0,
       viewportQuarterZoom: false,
@@ -66,6 +77,7 @@ export async function* exportVideoFrameLoop(
       }
 
       frameResult = null;
+      frameIndex = frame;
       await clock.step(1000 / dims.fps);
       if (!frameResult) {
         throw new Error(`Failed to render export frame ${frame + 1}/${dims.totalFrames}.`);
@@ -73,7 +85,8 @@ export async function* exportVideoFrameLoop(
 
       yield { frameResult, frameIndex: frame };
 
-      angles = advanceAngles(angles, state.layers.extensions, dims.fps);
+      // The spin rate is a timeline target too: advance by this frame's.
+      angles = advanceAngles(angles, frameState.layers.extensions, dims.fps);
       request.onProgress?.(frame + 1, dims.totalFrames);
 
       if (frame % 2 === 1) {
@@ -84,4 +97,20 @@ export async function* exportVideoFrameLoop(
     unregister();
     exitOffline();
   }
+}
+
+/**
+ * The session state export frame `frameIndex` renders: `state` itself, or with
+ * its timeline applied at `startMs + frameIndex × 1000 / fps`. Pure — the
+ * timeline's own tests and the export tests both hold it to the live sampler.
+ */
+export function exportFrameState(
+  state: ChromashiftState,
+  frameIndex: number,
+  fps: number,
+  startMs = 0,
+): ChromashiftState {
+  const timeline = state.timeline.document;
+  if (!timeline) return state;
+  return applyTimeline(state, timeline, startMs + (frameIndex * 1000) / fps);
 }

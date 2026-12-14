@@ -346,12 +346,20 @@ export interface AppUIControlProps {
   onRemoveMidiBinding: (param: ParamPath) => void;
 }
 
+/** The timeline panel under the stage (`TimelinePanel.tsx`). */
+export interface AppUITimelineProps {
+  timeline: import('../state/types').TimelineSlice;
+  timelineLayerCount: number;
+  timelineControls: import('./TimelinePanel').TimelineControls;
+}
+
 export type AppUIProps =
   AppUIRefsProps &
   AppUIMainViewportProps &
   AppUIPreviewStripProps &
   AppUIChromeProps &
-  AppUIControlProps;
+  AppUIControlProps &
+  AppUITimelineProps;
 
 export type MainViewportProps = Pick<
   AppUIRefsProps,

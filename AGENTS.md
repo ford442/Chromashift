@@ -75,6 +75,7 @@ src/
 │   ├── ChromeShell.tsx, PreviewStrip.tsx, ControlsToggle.tsx, chromeLayout.ts  # top/bottom bars, previews, panel toggle, the collapse breakpoint
 │   ├── Notices.tsx, GpuErrorOverlay.tsx, LoadStatusNotice.tsx  # the banner row, the fatal-GPU modal, the loading/failed notice in the stage
 │   ├── ImageStrip.tsx         # Bottom toolbar: browser toggle + live-source controls
+│   ├── TimelinePanel.tsx      # Timeline transport, scrubber and keyframe lanes (its own grid row above the bottom bar)
 │   ├── CorpusBrowser.tsx      # Virtualized, searchable corpus panel (LOCAL/REMOTE badges)
 │   ├── RotaryKnob.tsx         # Reusable rotation-angle dial control
 │   └── overlay/               # NunifOverlay split into per-concern section panels
@@ -103,6 +104,7 @@ src/
 │   ├── actions/                  # Dispatch wrapper factories mirroring reducer slices (media, compare, reactive, …)
 │   ├── settingsSchema.ts, schemaFields.ts  # The preset schema (ranges + metadata) and its lenient decoder
 │   ├── params.ts                 # ParamPath registry: ParamSpec, getParam/withParam, sliderProps
+│   ├── timelineReducer.ts        # The `timeline` slice: document edits + transport (play/pause/stop/seek, record arm)
 │   └── serializeSettings.ts, presetUrl.ts, presetLibrary.ts, presetGallery.ts  # see docs/PRESETS.md
 ├── test/                     # DOM test support: domSetup.ts (RTL cleanup), renderAppHook.tsx (hook under the real store)
 └── engine/
@@ -186,6 +188,11 @@ src/
     ├── stationaryPreview.ts  # Side-preview plan/states shared by both StationaryPreviewRenderers
     ├── collisionStats.ts     # Collision-stats tally + one-at-a-time request, shared by both readbacks
     ├── telemetryStore.ts     # useSyncExternalStore telemetry (angles, CPU/GPU timing, collision stats) — outside React state
+    ├── timeline/             # Performance timeline (schema v9, #224) — see docs/PRESETS.md#timeline
+    │   ├── types.ts, easing.ts, evaluate.ts  # The document; pure sampling (evaluateTimeline / applyTimeline)
+    │   ├── edit.ts, decode.ts                # Pure edits for the reducer; the lenient schema decoder
+    │   ├── TimelinePlayer.ts                 # Live playhead + manual overrides (timeline → reactive → manual)
+    │   └── timelineClock.ts                  # useSyncExternalStore playhead, outside React state
     ├── videoExport/          # Offline frame-by-frame WebM/MP4 export (WebCodecs + mediabunny, MediaRecorder fallback) — see docs/VIDEO_EXPORT.md
     ├── color/               # Named colour profiles — schema, validation, LUT baking
     │   ├── colorProfile.ts      # Types, built-ins (shared/colorProfiles.json), buildColorProfileLut
@@ -438,11 +445,12 @@ backend refreshes Separated and Tracer only while paused, so while it plays thos
 ### Page layout, responsive chrome & load states (#270)
 
 `#chromashift-container` is one CSS grid, not a canvas with chrome floating over it:
-columns `panel | stage | preview rail`, rows `banner · top bar · stage · previews · bottom bar`
+columns `panel | stage | preview rail`, rows `banner · top bar · stage · previews · timeline · bottom bar`
 (`AppUI.tsx`). Empty `auto` tracks collapse, so kiosk mode (no chrome) leaves the stage the whole
 window. The WebGL canvas and the WebGPU swapchain are sized to the **stage** cell
 (`useCanvasResize`), not the window. Regions carry `data-region` (`panel`, `banner`, `topbar`,
-`stage`, `previews`, `bottombar`) — the layout audit keys on them.
+`stage`, `previews`, `timeline`, `bottombar`) — the layout audit keys on them, and the frame-golden
+specs hide every chrome region (`e2e/helpers/framePng.ts`) so the stage is the window.
 
 - **Breakpoints** are Tailwind's `sm` (40rem) plus two custom variants in `index.css`: `rail`
   (`landscape and width >= 40rem` — the previews move to a side rail) and `short` (`height < 32rem`
@@ -474,7 +482,7 @@ window. The WebGL canvas and the WebGPU swapchain are sized to the **stage** cel
   `GpuErrorOverlay` modal (`role="alertdialog"`, focus moved into it) and `AppUI` makes the rest of
   the page `inert` behind it; a refused pipeline is only a notice.
 - **Keyboard**: DOM order is tab order, so `AppUI` renders the panel, the banner row, the stage,
-  the bars and the previews in reading order. The global Space = pause shortcut skips a focused
+  the bars, the timeline and the previews in reading order. The global Space = pause shortcut skips a focused
   button, link or summary (`hooks/keyboardTargets.ts`) — it used to `preventDefault()` there and
   so blocked Space on every button.
 - **Canvas resolution**: the backing store is the canvas's CSS size × `devicePixelRatio`

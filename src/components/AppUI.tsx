@@ -8,6 +8,7 @@ import { Notices } from './Notices';
 import { GpuErrorOverlay } from './GpuErrorOverlay';
 import { isFatalGpuError } from '../engine/gpu/gpuErrors';
 import { ChromeShell } from './ChromeShell';
+import { TimelinePanel } from './TimelinePanel';
 import { useOverlayProps } from './useOverlayProps';
 import { useRenderCount } from '../debug/renderCounts';
 import { collectImageFilesFromDataTransfer, describeIgnoredFiles } from '../engine/library/fileDrop';
@@ -82,6 +83,9 @@ export function AppUI(props: AppUIProps) {
     setSpecificImageError,
     handleDropFiles,
     rendererBackend,
+    timeline,
+    timelineLayerCount,
+    timelineControls,
   } = props;
 
   const showChrome = !kioskEnabled || !kioskUiHidden;
@@ -148,7 +152,7 @@ export function AppUI(props: AppUIProps) {
       // the canvas (#270): [panel | stage | preview rail] by [banner, top bar,
       // stage, preview row, bottom bar]. Empty tracks collapse, so with the chrome
       // hidden (kiosk) the stage is the whole window.
-      className={`fixed inset-0 grid grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_auto_minmax(0,1fr)_auto_auto] bg-gradient-to-br from-gray-900 via-amber-950 to-black overflow-hidden ${
+      className={`fixed inset-0 grid grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_auto_minmax(0,1fr)_auto_auto_auto] bg-gradient-to-br from-gray-900 via-amber-950 to-black overflow-hidden ${
         kioskEnabled ? 'kiosk-mode' : ''
       }`}
       id="chromashift-container"
@@ -249,6 +253,15 @@ export function AppUI(props: AppUIProps) {
           controlsCollapsed={controlsCollapsed}
           onToggleControls={toggleControls}
         />
+
+        {showChrome && (
+          <TimelinePanel
+            timeline={timeline}
+            layerCount={timelineLayerCount}
+            controls={timelineControls}
+            hiddenBehindDrawer={!controlsCollapsed}
+          />
+        )}
 
         {showChrome && compareLayout !== 'quad' && (
           <PreviewStrip

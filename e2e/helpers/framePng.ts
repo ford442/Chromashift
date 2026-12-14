@@ -39,7 +39,7 @@ export async function hideChromeForFrameGoldens(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const style = document.createElement('style');
     style.textContent =
-      '[data-region="panel"],[data-region="banner"],[data-region="topbar"],[data-region="bottombar"],[data-region="previews"]{display:none !important}';
+      '[data-region="panel"],[data-region="banner"],[data-region="topbar"],[data-region="bottombar"],[data-region="timeline"],[data-region="previews"]{display:none !important}';
     // An init script runs before the document has an element to attach to.
     const attach = () => {
       if (!document.documentElement) return false;

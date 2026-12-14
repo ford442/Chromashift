@@ -183,7 +183,7 @@ export const ChromeShell = memo(function ChromeShell({
         // drawer above it, so opening it never resizes the canvas.
         <div
           data-region="bottombar"
-          className={`relative z-40 col-start-2 row-start-5 flex flex-wrap items-center justify-center gap-2 p-2 ${hiddenBehindDrawer}`}
+          className={`relative z-40 col-start-2 row-start-6 flex flex-wrap items-center justify-center gap-2 p-2 ${hiddenBehindDrawer}`}
         >
           <button
             type="button"

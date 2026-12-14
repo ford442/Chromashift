@@ -91,8 +91,19 @@ export function useKioskMode(refs: ChromashiftRefs, store: ChromashiftStore): {
     }
   }, [kioskEnabled, kioskUiHidden, state.engine.paused, actions]);
 
+  // Attract plays the session's timeline, looped, when it has one — an
+  // authored performance instead of a drift. It stops when attract ends.
+  const hasTimeline = state.timeline.document !== null;
+  const attracting = kioskEnabled && kioskUiHidden && kioskAttractMode;
   useEffect(() => {
-    if (!kioskEnabled || !kioskUiHidden || !kioskAttractMode) return;
+    if (!attracting || !hasTimeline) return;
+    actions.dispatch({ type: 'timeline/transport', transport: 'playing', positionMs: 0, forceLoop: true });
+    return () => actions.dispatch({ type: 'timeline/transport', transport: 'stopped' });
+  }, [attracting, hasTimeline, actions]);
+
+  // Without a timeline: the built-in slow drift (`engine/kioskMode.ts`).
+  useEffect(() => {
+    if (!attracting || hasTimeline) return;
 
     const id = window.setInterval(() => {
       const t = (performance.now() - attractStartRef.current) / 1000;
@@ -100,7 +111,7 @@ export function useKioskMode(refs: ChromashiftRefs, store: ChromashiftStore): {
     }, ATTRACT_TICK_MS);
 
     return () => window.clearInterval(id);
-  }, [kioskEnabled, kioskUiHidden, kioskAttractMode, actions]);
+  }, [attracting, hasTimeline, actions]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

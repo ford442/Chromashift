@@ -32,8 +32,14 @@ export function fromBase64Url(encoded: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-/** Encode the current render settings as a compact ?preset= parameter value. */
-export function encodeSettingsParam(state: ChromashiftState): string {
+/**
+ * Longest `?preset=` value that may carry a timeline. Browsers and chat apps
+ * start truncating URLs somewhere past 8 KB; a preset alone is well under 1 KB,
+ * so this leaves room for a modest timeline and refuses a long one.
+ */
+export const SHARE_URL_TIMELINE_BUDGET = 6000;
+
+function encodeDocument(state: ChromashiftState): string {
   // Share URLs carry the colour-profile id only — the full band table would
   // bloat the query string. Recipients resolve built-ins directly and user
   // profiles from their own library; unknown ids fall back to Classic.
@@ -42,6 +48,34 @@ export function encodeSettingsParam(state: ChromashiftState): string {
   return toBase64Url(JSON.stringify(
     serializeSettings(state, { embedColorProfile: false, compactLayers: true }),
   ));
+}
+
+export interface EncodedShareParam {
+  param: string;
+  /**
+   * The session has a timeline that did not fit under
+   * {@link SHARE_URL_TIMELINE_BUDGET}: the URL carries the preset only, and
+   * the timeline travels as an exported file.
+   */
+  timelineOmitted: boolean;
+}
+
+/**
+ * Encode the current render settings as a compact ?preset= parameter value,
+ * with the timeline when it fits the budget and without it otherwise.
+ */
+export function encodeShareParam(state: ChromashiftState): EncodedShareParam {
+  const full = encodeDocument(state);
+  if (!state.timeline.document || full.length <= SHARE_URL_TIMELINE_BUDGET) {
+    return { param: full, timelineOmitted: false };
+  }
+  const presetOnly = encodeDocument({ ...state, timeline: { ...state.timeline, document: null } });
+  return { param: presetOnly, timelineOmitted: true };
+}
+
+/** {@link encodeShareParam}'s value alone. */
+export function encodeSettingsParam(state: ChromashiftState): string {
+  return encodeShareParam(state).param;
 }
 
 /** Decode a ?preset= parameter value. Returns null when malformed or wrong version. */
@@ -55,9 +89,15 @@ export function decodeSettingsParam(param: string): ChromashiftSettingsDocument 
 
 /** Build a shareable URL carrying the current settings. */
 export function buildPresetUrl(state: ChromashiftState, baseUrl: string): string {
+  return buildShareUrl(state, baseUrl).url;
+}
+
+/** {@link buildPresetUrl}, saying whether the timeline had to be left out. */
+export function buildShareUrl(state: ChromashiftState, baseUrl: string): { url: string; timelineOmitted: boolean } {
   const url = new URL(baseUrl);
-  url.searchParams.set(PRESET_URL_PARAM, encodeSettingsParam(state));
-  return url.toString();
+  const { param, timelineOmitted } = encodeShareParam(state);
+  url.searchParams.set(PRESET_URL_PARAM, param);
+  return { url: url.toString(), timelineOmitted };
 }
 
 export interface UrlPresetResult {
