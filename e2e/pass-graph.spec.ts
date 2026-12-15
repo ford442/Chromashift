@@ -136,6 +136,7 @@ test.describe('pass graph', () => {
   });
 
   test('compiles with no ?graph at all, and the WebGL executor draws it', async ({ page }) => {
+    await stubMinimalCorpus(page);
     await page.goto('/?renderer=webgl');
     await waitForWebGL(page);
     await page.waitForFunction(() => window.passGraphExecuting === 'default');
