@@ -141,12 +141,18 @@ function collectGpuErrors(page: Page): string[] {
   return errors;
 }
 
-async function openScene(page: Page, target: string): Promise<void> {
+/**
+ * `chrome: true` keeps the control panel and bars in the layout. The frame specs
+ * take them out (`hideChromeForFrameGoldens`) so the goldens keep their canvas
+ * size, but a spec that reads or drives a control needs the panel on screen: a
+ * `display: none` control is never visible and never takes a selection.
+ */
+async function openScene(page: Page, target: string, { chrome = false } = {}): Promise<void> {
   await installGpuCanvasReadback(page);
   await stubMinimalCorpus(page);
   await stubStructuredFixture(page);
   await setE2eViewport(page);
-  await hideChromeForFrameGoldens(page);
+  if (!chrome) await hideChromeForFrameGoldens(page);
   await page.goto(target);
   await waitForWebGPU(page);
   await page.waitForTimeout(SETTLE_MS);
@@ -286,7 +292,7 @@ test.describe('pass-graph executor', () => {
 
   test('the frozen-scene preset is applied at all', async ({ page }) => {
     test.setTimeout(90_000);
-    await openScene(page, url('1'));
+    await openScene(page, url('1'), { chrome: true });
     await expect(page.getByText('NUNIF Controls')).toBeVisible();
 
     // Reads an applied value out of the UI rather than inferring one from
@@ -485,7 +491,7 @@ test.describe('pass-graph executor', () => {
     test('switching the term on and off compiles each variant once', async ({ page }) => {
       test.setTimeout(120_000);
       await primeOverlaySections(page, { tracer: true });
-      await openScene(page, url('1'));
+      await openScene(page, url('1'), { chrome: true });
       expect(await page.evaluate(() => window.passGraphCompileCount)).toBe(1);
 
       const select = page.getByTestId('tracer-motion-mode');

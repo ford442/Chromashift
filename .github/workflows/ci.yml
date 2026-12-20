@@ -196,7 +196,9 @@ jobs:
     name: Playwright E2E (WebGPU)
     runs-on: ubuntu-24.04
     needs: [web]
-    timeout-minutes: 15
+    # 66 specs took ~12.5 min of a 15 min budget on 2026-12-04; #277 added the
+    # layout-audit and canvas-dpr specs (109 tests), which no longer fit.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
