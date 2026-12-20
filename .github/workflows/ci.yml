@@ -197,8 +197,9 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [web]
     # 66 specs took ~12.5 min of a 15 min budget on 2026-12-04; #277 added the
-    # layout-audit and canvas-dpr specs (109 tests), which no longer fit.
-    timeout-minutes: 25
+    # layout-audit and canvas-dpr specs (109 tests), and runner speed varies
+    # about 2x between runs (graph-executor alone took 11 min on 2026-12-20).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
