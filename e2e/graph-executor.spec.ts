@@ -575,9 +575,10 @@ test.describe('pass-graph executor', () => {
   test.describe('main views and stationary previews', () => {
     /** The 2D thumbnail canvas labelled `label` in the preview strip, as distinct colours. */
     const thumbnailColours = (page: Page, label: string) => page.evaluate((text) => {
-      const caption = [...document.querySelectorAll('div')]
-        .find((el) => el.textContent === text && el.previousElementSibling?.tagName === 'CANVAS');
-      const canvas = caption?.previousElementSibling as HTMLCanvasElement | undefined;
+      // Each tile is a <figure aria-label="<label> preview"> holding its canvas (#277).
+      const tile = [...document.querySelectorAll('figure')]
+        .find((el) => el.getAttribute('aria-label') === `${text} preview`);
+      const canvas = tile?.querySelector('canvas') ?? undefined;
       const context = canvas?.getContext('2d');
       if (!canvas || !context) return 0;
       const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
