@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { MAIN_VIEW_MODES } from '../engine/viewModes';
 import { effectiveLayerScaleForMultiView, isMultiViewLayout, multiViewPerformanceNote } from '../engine/compareViews';
 import { isOverlayImageSourceAvailable } from '../engine/library/overlayImageSource';
@@ -24,8 +25,16 @@ export function useAppUiProps(
   kiosk: KioskControls,
   webxr: WebXrControls,
 ): AppUIProps {
-  const { state, actions } = store;
+  const { state, actions, getState } = store;
   const { media, layers, output, ui } = state;
+
+  // Stable for the app's lifetime, so the memoized panel re-renders only when
+  // the timeline slice itself changes.
+  const timelineControls = useMemo(() => ({
+    dispatch: actions.dispatch,
+    getState,
+    setExportDurationSec: (durationSec: number) => actions.patchVideoExportSettings({ durationSec }),
+  }), [actions, getState]);
 
   const currentImage = media.imageList[media.currentIndex] ?? null;
   const isViewingTracer = output.mainViewMode === MAIN_VIEW_MODES.FULL_RES_TRACER;
@@ -79,5 +88,8 @@ export function useAppUiProps(
     ...buildPreviewStripProps(state, actions),
     ...buildChromeProps(state, actions, handlers, kiosk),
     ...buildControlProps(state, actions, handlers, webxr, derived),
+    timeline: state.timeline,
+    timelineLayerCount: layers.count,
+    timelineControls,
   };
 }

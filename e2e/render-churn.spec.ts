@@ -3,6 +3,26 @@ import { RENDERER_SESSIONS, skipUnlessSessionProject } from './helpers/renderer'
 import { primeOverlaySections } from './helpers/overlaySections';
 import { setE2eViewport, stubMinimalCorpus } from './helpers/mockCorpus';
 import { domClick } from './helpers/domClick';
+import { encodePresetParam } from './helpers/presetParam';
+
+/** A looping ten-second timeline (#224): the above tracer swings while the session plays it. */
+const TIMELINE_PRESET = encodePresetParam({
+  version: 9,
+  settings: {
+    timeline: {
+      durationMs: 10_000,
+      loop: true,
+      tracks: [{
+        path: 'tracers.aboveIntensity',
+        keys: [
+          { timeMs: 0, value: 0.2, easing: 'easeInOut' },
+          { timeMs: 5000, value: 0.9, easing: 'easeInOut' },
+          { timeMs: 10_000, value: 0.2, easing: 'linear' },
+        ],
+      }],
+    },
+  },
+});
 
 /**
  * Guards the subscription model: a running-but-untouched session must not
@@ -36,6 +56,7 @@ const IDLE_SILENT = [
   'ExportPanel',
   'PresetsPanel',
   'ViewportPanel',
+  'TimelinePanel',
 ] as const;
 
 /** Long enough for the 200ms telemetry tick and the 1s stats poll to fire repeatedly. */
@@ -119,6 +140,26 @@ for (const session of RENDERER_SESSIONS) {
 
       for (const name of IDLE_SILENT) {
         expect(counts[name], `${name} re-rendered with the Perf HUD on`).toBe(0);
+      }
+    });
+
+    test('a playing timeline re-renders nothing but its own playhead', async ({ page }) => {
+      await page.goto(`/?${session.query}&debugRenders=1&preset=${TIMELINE_PRESET}`);
+      await session.ready(page);
+      await settleBoot(page);
+
+      // Loaded stopped: a shared timeline does not start performing on its own.
+      await domClick(page.getByRole('button', { name: 'Play timeline' }));
+      await expect(page.getByRole('button', { name: 'Pause timeline' })).toBeVisible();
+
+      // The playhead moves every frame through `timelineClock`, outside React
+      // state; the panel itself re-renders only on transport changes and edits.
+      await page.evaluate(() => window.__renderCounts?.reset());
+      await page.waitForTimeout(IDLE_WINDOW_MS);
+      const counts = await page.evaluate(() => window.__renderCounts?.snapshot() ?? {});
+
+      for (const name of IDLE_SILENT) {
+        expect(counts[name], `${name} re-rendered while the timeline played`).toBe(0);
       }
     });
 

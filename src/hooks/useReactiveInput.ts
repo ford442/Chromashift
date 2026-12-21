@@ -10,7 +10,7 @@ const LEVEL_UI_INTERVAL_MS = 100;
 
 export function useReactiveInput(refs: ChromashiftRefs, store: ChromashiftStore): void {
   const { state, dispatch } = store;
-  const { reactiveModRef, renderStateRef, frameClockRef } = refs;
+  const { reactiveModRef, renderStateRef, frameClockRef, timelinePlayerRef } = refs;
   const reactive = state.reactive;
 
   const audioRef = useRef<AudioAnalyser | null>(null);
@@ -162,8 +162,9 @@ export function useReactiveInput(refs: ChromashiftRefs, store: ChromashiftStore)
 
     // input: sample the analyser and derive this tick's modulation, so the
     // animation's `modulate` task (and everything after it) reads this frame's.
-    const unregisterInput = clock.register('input', () => {
-      const current = renderStateRef.current;
+    const unregisterInput = clock.register('input', ({ now }) => {
+      // Modulate around the performance: timeline → reactive → manual.
+      const current = timelinePlayerRef.current.effectiveState(renderStateRef.current, now);
       levels = audioRef.current?.isActive ? audioRef.current.sample() : null;
       reactiveModRef.current = levels ? computeAudioModulation(current, levels) : null;
     }, 'audio-input');
@@ -193,6 +194,7 @@ export function useReactiveInput(refs: ChromashiftRefs, store: ChromashiftStore)
     frameClockRef,
     reactiveModRef,
     renderStateRef,
+    timelinePlayerRef,
     dispatch,
   ]);
 }

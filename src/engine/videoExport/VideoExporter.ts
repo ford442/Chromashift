@@ -13,6 +13,11 @@ export interface VideoExportRequest {
   filename: string;
   /** When true, frame 0 uses `layers.angles` from state instead of live animation angles. */
   usePresetAngles: boolean;
+  /**
+   * Where frame 0 sits on the session's timeline, in ms (default 0). Ignored
+   * without a timeline. Each later frame is `1000 / fps` further on.
+   */
+  timelineStartMs?: number;
   container: VideoExportContainer;
   quality: VideoExportQuality;
   signal?: AbortSignal;

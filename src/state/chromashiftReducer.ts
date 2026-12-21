@@ -22,6 +22,7 @@ import type {
 import type { MidiBinding } from '../engine/reactive/types';
 import type { ChromashiftSettingsInput } from './settingsSchema';
 import { withParam, type ParamPath } from './params';
+import { applyTimelineSettings, isTimelineAction, timelineReducer, type TimelineAction } from './timelineReducer';
 
 /** The `LayersSlice` fields that carry one value per layer. */
 export type PerLayerField = 'angles' | 'extensions' | 'opacities';
@@ -104,7 +105,8 @@ export type ChromashiftAction =
   | { type: 'compare/setSlotB'; label: string; settings: ChromashiftSettingsInput }
   | { type: 'compare/setSwipePosition'; swipePosition: number }
   | { type: 'compare/setQuadLayerIndex'; quadLayerIndex: import('../engine/compareViews').QuadLayerIndex }
-  | { type: 'compare/cycleQuadLayer' };
+  | { type: 'compare/cycleQuadLayer' }
+  | TimelineAction;
 
 export type { ChromashiftSettingsInput } from './settingsSchema';
 
@@ -161,6 +163,7 @@ function reduceSlices(
   state: ChromashiftState,
   action: ChromashiftAction,
 ): ChromashiftState {
+  if (isTimelineAction(action)) return withSlice(state, 'timeline', timelineReducer(state.timeline, action));
   switch (action.type) {
     case 'reset/renderDefaults':
       return {
@@ -424,6 +427,7 @@ export function applySettingsToState(
             : state.reactive.midiBindings,
         }
       : state.reactive,
+    timeline: applyTimelineSettings(state.timeline, settings.timeline),
   };
 
   if (settings.viewport) {

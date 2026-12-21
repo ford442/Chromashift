@@ -103,6 +103,18 @@ export class FrameClock {
     return this.offlineDepth > 0 ? 'offline' : 'realtime';
   }
 
+  /**
+   * The current time in the same base as {@link FrameTick.now}: the synthetic
+   * offline time while stepped, `performance.now()` (the base of
+   * `requestAnimationFrame` and XR frame timestamps) otherwise. For code that
+   * anchors a clock outside a task — the timeline player on a store change —
+   * and must agree with the ticks that follow.
+   */
+  now(): number {
+    if (this.offlineDepth > 0) return this.offlineNow;
+    return typeof performance !== 'undefined' ? performance.now() : 0;
+  }
+
   /** Registered tasks, across phases. */
   get size(): number {
     let count = 0;

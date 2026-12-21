@@ -141,12 +141,18 @@ function collectGpuErrors(page: Page): string[] {
   return errors;
 }
 
-async function openScene(page: Page, target: string): Promise<void> {
+/**
+ * `chrome: true` keeps the control panel and bars in the layout. The frame specs
+ * take them out (`hideChromeForFrameGoldens`) so the goldens keep their canvas
+ * size, but a spec that reads or drives a control needs the panel on screen: a
+ * `display: none` control is never visible and never takes a selection.
+ */
+async function openScene(page: Page, target: string, { chrome = false } = {}): Promise<void> {
   await installGpuCanvasReadback(page);
   await stubMinimalCorpus(page);
   await stubStructuredFixture(page);
   await setE2eViewport(page);
-  await hideChromeForFrameGoldens(page);
+  if (!chrome) await hideChromeForFrameGoldens(page);
   await page.goto(target);
   await waitForWebGPU(page);
   await page.waitForTimeout(SETTLE_MS);
@@ -286,7 +292,7 @@ test.describe('pass-graph executor', () => {
 
   test('the frozen-scene preset is applied at all', async ({ page }) => {
     test.setTimeout(90_000);
-    await openScene(page, url('1'));
+    await openScene(page, url('1'), { chrome: true });
     await expect(page.getByText('NUNIF Controls')).toBeVisible();
 
     // Reads an applied value out of the UI rather than inferring one from
@@ -485,7 +491,7 @@ test.describe('pass-graph executor', () => {
     test('switching the term on and off compiles each variant once', async ({ page }) => {
       test.setTimeout(120_000);
       await primeOverlaySections(page, { tracer: true });
-      await openScene(page, url('1'));
+      await openScene(page, url('1'), { chrome: true });
       expect(await page.evaluate(() => window.passGraphCompileCount)).toBe(1);
 
       const select = page.getByTestId('tracer-motion-mode');
@@ -569,9 +575,10 @@ test.describe('pass-graph executor', () => {
   test.describe('main views and stationary previews', () => {
     /** The 2D thumbnail canvas labelled `label` in the preview strip, as distinct colours. */
     const thumbnailColours = (page: Page, label: string) => page.evaluate((text) => {
-      const caption = [...document.querySelectorAll('div')]
-        .find((el) => el.textContent === text && el.previousElementSibling?.tagName === 'CANVAS');
-      const canvas = caption?.previousElementSibling as HTMLCanvasElement | undefined;
+      // Each tile is a <figure aria-label="<label> preview"> holding its canvas (#277).
+      const tile = [...document.querySelectorAll('figure')]
+        .find((el) => el.getAttribute('aria-label') === `${text} preview`);
+      const canvas = tile?.querySelector('canvas') ?? undefined;
       const context = canvas?.getContext('2d');
       if (!canvas || !context) return 0;
       const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
@@ -589,8 +596,10 @@ test.describe('pass-graph executor', () => {
       await primeOverlaySections(page, { tracer: true });
       const composite = await captureFrame(page, url('1', { compute: false, scene }));
       expectContent(composite, 'the composite');
-      await page.getByRole('button', { name: /Show Full Tracer/ }).click();
-      await expect(page.getByRole('button', { name: /Exit Tracer View/ })).toBeVisible();
+      // The panel is out of the layout so the canvas keeps the golden's size:
+      // press the button through the DOM and look for its toggled state there.
+      await domClick(page.getByRole('button', { name: /Show Full Tracer/, includeHidden: true }));
+      await expect(page.getByRole('button', { name: /Exit Tracer View/, includeHidden: true })).toBeAttached();
       await page.waitForTimeout(500);
       const tracer = await readStableGpuCanvasFrame(page);
       expect(frameDifference(composite, tracer).differingPixels, 'drew the composite in the tracer view')
@@ -605,8 +614,9 @@ test.describe('pass-graph executor', () => {
       test.setTimeout(180_000);
       await primeOverlaySections(page, { viewport: true });
       const composite = await captureFrame(page, url('1', { compute: false }));
-      await page.getByRole('button', { name: /Zoom Bottom-Left Quarter/i }).click();
-      await expect(page.getByRole('button', { name: /Exit Quarter Zoom/i })).toBeVisible();
+      // As for the tracer view: the panel is hidden so the canvas keeps the golden's size.
+      await domClick(page.getByRole('button', { name: /Zoom Bottom-Left Quarter/i, includeHidden: true }));
+      await expect(page.getByRole('button', { name: /Exit Quarter Zoom/i, includeHidden: true })).toBeAttached();
       await page.waitForTimeout(500);
       const zoomed = await readStableGpuCanvasFrame(page);
       expect(frameDifference(composite, zoomed).differingPixels, 'ignored Quarter Zoom').toBeGreaterThan(0);
@@ -626,7 +636,8 @@ test.describe('pass-graph executor', () => {
           },
         },
       });
-      await openScene(page, url('1', { scene }));
+      // The preview strip is chrome; keep it in the layout so it draws.
+      await openScene(page, url('1', { scene }), { chrome: true });
       // The thumbnails are frames of the default graph at the session's count,
       // so the seventh band alone still paints the Separated preview.
       await expect.poll(() => thumbnailColours(page, 'Separated'), { timeout: 60_000 }).toBeGreaterThan(1);
@@ -638,7 +649,8 @@ test.describe('pass-graph executor', () => {
       test.setTimeout(180_000);
       const gpuErrors = collectGpuErrors(page);
       await primeOverlaySections(page, { viewport: true });
-      await openScene(page, url('1'));
+      // The compare buttons are in the control panel, and no golden is read here.
+      await openScene(page, url('1'), { chrome: true });
 
       await domClick(page.getByRole('button', { name: '▢▢ Dual', exact: true }));
       await expect.poll(() => page.evaluate(() => window.compareLayout)).toBe('dual');

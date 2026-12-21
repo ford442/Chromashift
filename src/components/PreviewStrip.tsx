@@ -76,7 +76,7 @@ export const PreviewStrip = memo(function PreviewStrip({
     <section
       aria-label="Previews"
       data-region="previews"
-      className={`z-30 col-start-2 row-start-4 grid grid-cols-3 items-start justify-items-center gap-2 px-2 pb-1 rail:col-start-3 rail:row-start-1 rail:row-span-5 rail:flex rail:flex-col rail:items-center rail:justify-center rail:p-2 ${
+      className={`z-30 col-start-2 row-start-4 grid grid-cols-3 items-start justify-items-center gap-2 px-2 pb-1 rail:col-start-3 rail:row-start-1 rail:row-span-6 rail:flex rail:flex-col rail:items-center rail:justify-center rail:p-2 ${
         controlsCollapsed ? '' : 'max-sm:invisible'
       }`}
     >

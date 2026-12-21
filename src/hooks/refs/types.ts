@@ -50,6 +50,11 @@ export interface CompareRefs {
 export interface ReactiveRefs {
   /** Per-frame audio modulation; null when reactive input is off or idle. */
   reactiveModRef: MutableRefObject<ReactiveModulation | null>;
+  /**
+   * The timeline's live player (`engine/timeline/TimelinePlayer.ts`): the
+   * session state with the timeline applied, per frame. Never reassigned.
+   */
+  timelinePlayerRef: MutableRefObject<import('../../engine/timeline/TimelinePlayer').TimelinePlayer>;
 }
 
 export interface FrameRefs {

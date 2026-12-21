@@ -274,7 +274,7 @@ Open backlog: **[#223](https://github.com/ford442/Chromashift/issues/223)–[#22
 |--------|------------|
 | **Shipped** | Colour profiles + schema v3/v4, live source, gpu-chores, compare dual/swipe/quad, WebGPU hard-fail, explicit WebGL diagnostic backend, optional GPU features, WebCodecs export, compute persistence, the pass-graph IR on both backends, motion-aware tracers, real WASM SIMD — see [ROADMAP.md](docs/ROADMAP.md) |
 | **Foundation first** | Correctness sweep ([#225](https://github.com/ford442/Chromashift/issues/225)); checked inputs, one parameter registry, one frame clock ([#226](https://github.com/ford442/Chromashift/issues/226)) |
-| **Next** | One graph everywhere ([#228](https://github.com/ford442/Chromashift/issues/228)); multi-output slots ([#178](https://github.com/ford442/Chromashift/issues/178)); performance timeline ([#224](https://github.com/ford442/Chromashift/issues/224)) |
+| **Next** | One graph everywhere ([#228](https://github.com/ford442/Chromashift/issues/228)); multi-output slots ([#178](https://github.com/ford442/Chromashift/issues/178)) |
 | **Then** | Modulation matrix ([#227](https://github.com/ford442/Chromashift/issues/227)); previous-frame feedback ([#223](https://github.com/ford442/Chromashift/issues/223)); one ONNX ML stack ([#206](https://github.com/ford442/Chromashift/issues/206)); node editor ([#177](https://github.com/ford442/Chromashift/issues/177)) |
 | **Research** | WebGPU-XR swapchain — [WebXR.md](docs/WebXR.md); WebGL presenter path is unblocked via `?renderer=webgl` |
 

@@ -10,6 +10,7 @@ import type { CompareViewState } from '../engine/compareViews';
 import type { ColorProfile } from '../engine/color/colorProfile';
 import type { MotionMode } from '../engine/motionModes';
 import type { ReactiveSlice } from '../engine/reactive/types';
+import type { Timeline } from '../engine/timeline/types';
 export type { MotionMode } from '../engine/motionModes';
 
 export type DisplayColorSpace = import('../engine/gpu/gpuOptions').DisplayColorSpace;
@@ -213,6 +214,37 @@ export interface UiSlice {
   compareView: CompareViewState;
 }
 
+/**
+ * `stopped`: the timeline is not applied; the session shows its own values.
+ * `paused`: the timeline holds at `positionMs` (scrubbing previews here).
+ * `playing`: the timeline advances from `positionMs` on the frame clock.
+ */
+export type TimelineTransport = 'stopped' | 'paused' | 'playing';
+
+/**
+ * The performance timeline (#224). Only `document` is saved in a preset; the
+ * rest is transport. The playhead while playing is *not* here — it moves every
+ * frame, so it lives in `engine/timeline/timelineClock.ts`, outside React
+ * state; this slice changes only on play / pause / stop / seek and edits.
+ */
+export interface TimelineSlice {
+  document: Timeline | null;
+  transport: TimelineTransport;
+  /** The playhead when paused or stopped; where the current play started from. */
+  positionMs: number;
+  /** Bumped by every transport action and seek, so the player re-anchors its clock. */
+  revision: number;
+  /**
+   * Bumped by every play action (not by a seek): a new take. Manual overrides
+   * last until the next take, or a stop.
+   */
+  take: number;
+  /** While armed, moving a control writes a key at the playhead (playing or paused). */
+  recordArmed: boolean;
+  /** Loop regardless of `document.loop` — kiosk attract plays a timeline forever. */
+  forceLoop: boolean;
+}
+
 export interface ChromashiftState {
   media: MediaSlice;
   layers: LayersSlice;
@@ -221,4 +253,5 @@ export interface ChromashiftState {
   engine: EngineSlice;
   ui: UiSlice;
   reactive: ReactiveSlice;
+  timeline: TimelineSlice;
 }

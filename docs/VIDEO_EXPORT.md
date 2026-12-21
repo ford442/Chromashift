@@ -35,7 +35,28 @@ Given the same:
 - export FPS (tracer decay timing + per-frame angle scaling),
 - duration and resolution scale,
 
-…the angle sequence and tracer accumulation are reproducible. Over a fixed duration, total rotation is the same at 20 or 60 FPS; higher FPS only densifies samples. The export path calls `advanceAngles(angles, extensions, fps)` from `math/rotation.ts` — the same function as the live loop, in TypeScript only — so both agree on the angle clock, including when the layer count changes (`extensions` decides the count; a layer the clock does not cover starts at 0).
+…the angle sequence and tracer accumulation are reproducible.
+
+### Timeline export
+
+With a [timeline](PRESETS.md#timeline) in the session, export frame `i` renders
+the session with the timeline applied at `timelineStartMs + i × 1000 / fps`
+(`exportFrameState` in `exportVideoFrameLoop.ts`; `timelineStartMs` defaults to
+0). That time comes from the frame index, never from the wall clock, so:
+
+- two exports of the same session are identical frame for frame;
+- frame `i` samples exactly the values the live player shows at the same
+  playhead, because both call `applyTimeline` with the same time
+  (`src/engine/videoExport/exportTimeline.test.ts` holds the two to each
+  other);
+- a spin-rate track (`layers.extensions.N`) drives the angle clock: angles
+  advance by each frame's sampled rates.
+
+Manual overrides from a live take are not exported. The file is the authored
+performance. The timeline panel's **Export length = timeline** button sets
+the export duration to the timeline's length, capped at the export's 60 s
+limit. The headless CLI (`npx chromashift render`, [HEADLESS.md](HEADLESS.md))
+gets the same frames from a settings file that carries a timeline. Over a fixed duration, total rotation is the same at 20 or 60 FPS; higher FPS only densifies samples. The export path calls `advanceAngles(angles, extensions, fps)` from `math/rotation.ts` — the same function as the live loop, in TypeScript only — so both agree on the angle clock, including when the layer count changes (`extensions` decides the count; a layer the clock does not cover starts at 0).
 
 ## Encoding paths
 
@@ -97,6 +118,7 @@ exportVideoWebCodecs()                              exportVideoMediaRecorder()
 ## Tests
 
 - `src/engine/videoExport/videoExport.test.ts` — codec helpers, `probeVideoExportCapabilities`, container resolution, and `advanceAngles` determinism.
+- `src/engine/videoExport/exportTimeline.test.ts` — a two-second intensity ramp sampled at every frame, run-to-run determinism, agreement with the live `TimelinePlayer` at the same playhead, spin-rate tracks driving the angle clock, `timelineStartMs`.
 - `src/engine/videoExport/videoExporter.test.ts` — offline loop harness with fake renderer (including export-vs-live angle agreement across a layer-count change):
   - **MediaRecorder path** (probe stubbed to fallback): frame count (5s @ 30fps → 150 frames), progress reporting, preset-vs-live start angles, identical angle sequences across runs, cancel via `AbortSignal` (render size restored), tracer exclusion forcing the layers pass.
   - **WebCodecs path** (fake `VideoEncoder` probe + stubbed mediabunny `CanvasSource`/`Output`): frame count, quality option passthrough, cancel restores render size.
