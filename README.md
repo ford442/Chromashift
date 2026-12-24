@@ -104,48 +104,44 @@ They are served by `npm run dev` (E2E specs, `bench:wasm`) and deliberately left
 
 ## Deploy
 
-`dist/` is uploaded to the test server via SFTP (`deploy.py`) to one of two targets:
+Releases are built once from a tag and shipped as the same bytes to staging and then
+production. The full procedure (cut, deploy, verify, roll back) is in
+**[docs/RELEASE.md](docs/RELEASE.md)**.
 
-| Target | Remote directory | URL |
+| Target | Remote path (a symlink to a release) | URL |
 |---|---|---|
 | `staging` (default) | `test.1ink.us/chromashift-staging` | https://test.1ink.us/chromashift-staging/ |
 | `production` | `test.1ink.us/chromashift` | https://test.1ink.us/chromashift/ |
 
 ```bash
-npm run build
 pip install -r requirements-deploy.txt
-
 # Credentials come only from the environment; none are stored in this repo.
 export DEPLOY_USER=your-sftp-user
 export DEPLOY_KEY=~/.ssh/id_ed25519      # or an ssh-agent, or DEPLOY_PASS as a fallback
-python deploy.py                         # staging
-python deploy.py --target production
+python deploy.py                         # ship dist/ to staging
+python deploy.py --target production --dist path/to/release/dist
+python deploy.py --target production --list       # live and kept releases
+python deploy.py --target production --rollback   # back to the release before live
+python deploy.py --dry-run                        # print the plan, change nothing
 ```
 
-Flags:
-
-| Flag | Effect |
-|------|--------|
-| `--target staging\|production` | Which site to upload to (default `staging`) |
-| `--dry-run` | Connect and list remote deletions + local uploads; no server changes |
-| `--no-clean` | Upload without wiping the remote target directory first |
-
-By default the script **deletes existing remote files** in the target path before upload
-(downtime and no previous copy until #272 makes it atomic). Use `--dry-run` to preview.
+Each deploy uploads to a new release directory under `~/chromashift-releases/<target>/`
+(outside the web root), then atomically repoints the site's symlink at it, so no request
+fails mid-deploy. The live release and the three before it are kept (`--keep`).
 
 Optional env overrides: `DEPLOY_HOST` (default `1ink.us`), `DEPLOY_PORT` (default `22`),
-`DEPLOY_REMOTE_DIR` (replaces the target's directory).
+`DEPLOY_REMOTE_DIR` (replaces the target's path), `DEPLOY_RELEASES_DIR` (default `chromashift-releases`).
 
-**GitHub Actions:** run the [Deploy workflow](.github/workflows/deploy.yml) from the Actions
-tab (`workflow_dispatch`) and pick the `target`. It builds the chosen commit, refuses to
-upload unless `dist/version.json` is that commit with `dirty: false`, deploys, then checks
-the live root URL serves the app, `version.json` matches, and `.wasm` is `application/wasm`.
-It needs two repository secrets (Settings > Secrets and variables > Actions), which only a
-repository owner can add: `DEPLOY_USER` (SFTP username) and `DEPLOY_KEY` (private key, PEM or
-OpenSSH). Never commit credentials or log key/password values.
+**GitHub Actions:** pushing a `v*` tag runs the [Release workflow](.github/workflows/release.yml):
+a clean build, then a GitHub release with the artifact and a `SHA256SUMS` manifest. The
+[Deploy workflow](.github/workflows/deploy.yml) (`workflow_dispatch`: `target`, `action`
+deploy/rollback, `release` tag) downloads that artifact, checks it against the manifest and
+the tag's commit, deploys it, checks the live site byte for byte (`scripts/verify-deploy.mjs`)
+and runs the release smoke. It needs two repository secrets, which only a repository owner
+can add: `DEPLOY_USER` (SFTP username) and `DEPLOY_KEY` (private key, PEM or OpenSSH).
+Never commit credentials or log key/password values.
 
 `npm run build` runs `check:dist`, which fails if `ort-wasm*.wasm` is emitted into `dist/`.
-The deploy script prints total upload size before transferring.
 
 ## Testing
 

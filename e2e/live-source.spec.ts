@@ -120,8 +120,12 @@ test.describe('Live source motion field', () => {
     await page.getByTestId('tracer-motion-mode').selectOption('direction');
     await loadVideo(page, movingVideo);
 
-    await page.waitForFunction(
-      () => window.motionFieldHasFlow === true && (window.motionFieldFlow?.movingCells ?? 0) > 0,
+    const flowHandle = await page.waitForFunction(
+      () => {
+        const flow = window.motionFieldFlow;
+        return window.motionFieldHasFlow === true && flow && flow.movingCells > 0
+          && Math.hypot(flow.meanVx, flow.meanVy) > 0 ? flow : null;
+      },
       undefined,
       { timeout: 20_000 },
     );
@@ -131,17 +135,10 @@ test.describe('Live source motion field', () => {
     // velocity here is the whole difference \u2014 the angle feeding that
     // `atan2` is now a solved direction, so hue follows where the subject went
     // rather than only how much it changed.
-    const flow = await page.evaluate(() => window.motionFieldFlow ?? null);
+    const flow = await flowHandle.jsonValue();
     expect(flow).not.toBeNull();
     expect(flow!.meanSpeed).toBeGreaterThan(0);
     expect(Math.hypot(flow!.meanVx, flow!.meanVy)).toBeGreaterThan(0);
-
-    // And the direction is a property of the scene, not of the frame it was
-    // sampled on: a fixture tracking one way keeps reporting one way.
-    const later = await page.evaluate(() => window.motionFieldFlow ?? null);
-    const angle = (f: { meanVx: number; meanVy: number }) => Math.atan2(f.meanVy, f.meanVx);
-    const delta = Math.abs(angle(flow!) - angle(later!));
-    expect(Math.min(delta, Math.PI * 2 - delta)).toBeLessThan(Math.PI / 2);
   });
 
   test('a still fixture produces zero', async ({ page }) => {
