@@ -36,7 +36,7 @@ A WebGPU-based visual engine that performs real-time RGB colour separation and i
 
 - A browser with WebGPU support: **Chrome 113+**, **Edge 113+**, or Chrome Canary.
 - For diagnostic / XR / screenshot sessions: any browser with WebGL2 (`?renderer=webgl`).
-- Node.js **18+** (`engines.node` in `package.json`; CI uses Node 22)
+- Node.js **^20.19 or >=22.12** (`engines.node`; Vite 7's floor). `.nvmrc` pins 22, which CI uses (`nvm use`)
 
 ### Recommended GPU / browser setup
 
@@ -73,44 +73,75 @@ npm run build
 npm run preview
 ```
 
+## Build-time variables
+
+`npm run build` reads `.env.production` (committed; nothing in it is secret). An exported
+`VITE_*` variable or a gitignored `.env.local` overrides it. Every `VITE_*` variable the
+code reads is listed here; adding one means adding it here and to `.env.production`.
+
+| Variable | Shipped value | Used by | If unset |
+|---|---|---|---|
+| `VITE_UPSCALER_BASE` | `https://js.1ink.us` | TF.js Real-ESRGAN / Real-CUGAN model trees (`realesrgan/`, `realcugan/`), fetched by `upscaler.worker.ts` | Those upscalers throw `VITE_UPSCALER_BASE is not set` (the default model, `realesrgan:general_plus`, is one of them) |
+| `VITE_NUNIF_BASE` | `https://test.1ink.us/nunif` | waifu2x swin_unet ONNX models (`models/swin_unet/`, `models/utils/`) | Same URL, from `NUNIF_DEFAULT_BASE` in `Upscaler.ts` |
+| `VITE_NUNIF_ORT_WASM_BASE` | *(unset)* | onnxruntime-web runtime (`ort-wasm-simd-threaded.{mjs,wasm}`), kept out of `dist/` | `https://cdn.jsdelivr.net/npm/onnxruntime-web@<installed version>/dist`, derived at build time (`ortRuntime.ts`). The runtime must be the bundled package's exact release; set this only for a mirror you keep in step |
+
+The page is cross-origin isolated (COEP `require-corp`), so each host must answer with
+`Access-Control-Allow-Origin` and `Cross-Origin-Resource-Policy: cross-origin`; the three
+above do (jsDelivr does too). `npm run build` fails (`check:dist`) if the upscaler base did not reach the bundle.
+
+Every build is stamped: `dist/version.json` is `{ "sha", "dirty", "builtAt" }`, and the page
+publishes the same object as `window.chromashiftBuild`. `BUILD_SHA` / `BUILD_DIRTY` override
+git for builds made without a checkout; a build with neither is `sha: "unknown"`, `dirty: true`.
+
+`npm run preview` sends the production host's isolation headers (COOP `same-origin`, COEP
+`require-corp`, CORP `cross-origin`), so the production build is tested the way it is served.
+`public/.htaccess` ships in `dist/` and carries the same headers, `DirectoryIndex index.html`,
+`Options -Indexes` and the `.wasm`/`.js` MIME types for the Apache host.
+
+`public/` also holds `e2e-fixture.png`, `wasm-benchmark.html` and `wasm-benchmark-core.mjs`.
+They are served by `npm run dev` (E2E specs, `bench:wasm`) and deliberately left out of
+`dist/`; `check:dist` fails if one ships.
+
 ## Deploy
 
-Production deploys upload `dist/` to the test server via SFTP (`deploy.py`).
+Releases are built once from a tag and shipped as the same bytes to staging and then
+production. The full procedure (cut, deploy, verify, roll back) is in
+**[docs/RELEASE.md](docs/RELEASE.md)**.
+
+| Target | Remote path (a symlink to a release) | URL |
+|---|---|---|
+| `staging` (default) | `test.1ink.us/chromashift-staging` | https://test.1ink.us/chromashift-staging/ |
+| `production` | `test.1ink.us/chromashift` | https://test.1ink.us/chromashift/ |
 
 ```bash
-npm run build
 pip install -r requirements-deploy.txt
-
-# SSH key (preferred) — agent or explicit key path
+# Credentials come only from the environment; none are stored in this repo.
 export DEPLOY_USER=your-sftp-user
-export DEPLOY_KEY=~/.ssh/id_ed25519
-python deploy.py
-
-# Password fallback
-export DEPLOY_PASS=your-password
-python deploy.py
+export DEPLOY_KEY=~/.ssh/id_ed25519      # or an ssh-agent, or DEPLOY_PASS as a fallback
+python deploy.py                         # ship dist/ to staging
+python deploy.py --target production --dist path/to/release/dist
+python deploy.py --target production --list       # live and kept releases
+python deploy.py --target production --rollback   # back to the release before live
+python deploy.py --dry-run                        # print the plan, change nothing
 ```
 
-Flags:
-
-| Flag | Effect |
-|------|--------|
-| `--dry-run` | Connect and list remote deletions + local uploads; no server changes |
-| `--no-clean` | Upload without wiping the remote target directory first |
-
-By default the script **deletes existing remote files** in the target path before upload.
-Use `--dry-run` to preview changes, or `--no-clean` for incremental uploads.
+Each deploy uploads to a new release directory under `~/chromashift-releases/<target>/`
+(outside the web root), then atomically repoints the site's symlink at it, so no request
+fails mid-deploy. The live release and the three before it are kept (`--keep`).
 
 Optional env overrides: `DEPLOY_HOST` (default `1ink.us`), `DEPLOY_PORT` (default `22`),
-`DEPLOY_REMOTE_DIR` (default `test.1ink.us/chromashift`).
+`DEPLOY_REMOTE_DIR` (replaces the target's path), `DEPLOY_RELEASES_DIR` (default `chromashift-releases`).
 
-**GitHub Actions:** run the [Deploy workflow](.github/workflows/deploy.yml) manually
-(`workflow_dispatch`). Repository secrets: `DEPLOY_USER`, `DEPLOY_KEY` (private key PEM).
+**GitHub Actions:** pushing a `v*` tag runs the [Release workflow](.github/workflows/release.yml):
+a clean build, then a GitHub release with the artifact and a `SHA256SUMS` manifest. The
+[Deploy workflow](.github/workflows/deploy.yml) (`workflow_dispatch`: `target`, `action`
+deploy/rollback, `release` tag) downloads that artifact, checks it against the manifest and
+the tag's commit, deploys it, checks the live site byte for byte (`scripts/verify-deploy.mjs`)
+and runs the release smoke. It needs two repository secrets, which only a repository owner
+can add: `DEPLOY_USER` (SFTP username) and `DEPLOY_KEY` (private key, PEM or OpenSSH).
 Never commit credentials or log key/password values.
 
-`npm run build` runs `check:dist`, which fails if `ort-wasm*.wasm` is emitted into
-`dist/` (ORT runtime loads from `VITE_NUNIF_ORT_WASM_BASE` at upscale time instead).
-The deploy script prints total upload size before transferring.
+`npm run build` runs `check:dist`, which fails if `ort-wasm*.wasm` is emitted into `dist/`.
 
 ## Testing
 
@@ -154,7 +185,8 @@ Chromashift ships two parallel computation engines:
 | **C++ WASM** | `cpp/chromashift_engine.cpp` | After building (requires Emscripten) |
 
 Both engines expose the same public API. The C++ engine is compiled with WebAssembly
-SIMD128 (`-msimd128 -msse2`) for accelerated pixel-processing. If the WASM binary
+SIMD128 (`-msimd128`, with bulk-memory, nontrapping float-to-int and sign-extension) for
+accelerated pixel-processing. If the WASM binary
 has not been built, all calls fall back silently to the TypeScript implementation.
 
 To build the C++ engine:
@@ -238,7 +270,7 @@ Open backlog: **[#223](https://github.com/ford442/Chromashift/issues/223)–[#22
 |--------|------------|
 | **Shipped** | Colour profiles + schema v3/v4, live source, gpu-chores, compare dual/swipe/quad, WebGPU hard-fail, explicit WebGL diagnostic backend, optional GPU features, WebCodecs export, compute persistence, the pass-graph IR on both backends, motion-aware tracers, real WASM SIMD — see [ROADMAP.md](docs/ROADMAP.md) |
 | **Foundation first** | Correctness sweep ([#225](https://github.com/ford442/Chromashift/issues/225)); checked inputs, one parameter registry, one frame clock ([#226](https://github.com/ford442/Chromashift/issues/226)) |
-| **Next** | One graph everywhere ([#228](https://github.com/ford442/Chromashift/issues/228)); multi-output slots ([#178](https://github.com/ford442/Chromashift/issues/178)); performance timeline ([#224](https://github.com/ford442/Chromashift/issues/224)) |
+| **Next** | One graph everywhere ([#228](https://github.com/ford442/Chromashift/issues/228)); multi-output slots ([#178](https://github.com/ford442/Chromashift/issues/178)) |
 | **Then** | Modulation matrix ([#227](https://github.com/ford442/Chromashift/issues/227)); previous-frame feedback ([#223](https://github.com/ford442/Chromashift/issues/223)); one ONNX ML stack ([#206](https://github.com/ford442/Chromashift/issues/206)); node editor ([#177](https://github.com/ford442/Chromashift/issues/177)) |
 | **Research** | WebGPU-XR swapchain — [WebXR.md](docs/WebXR.md); WebGL presenter path is unblocked via `?renderer=webgl` |
 

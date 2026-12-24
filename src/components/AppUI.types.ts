@@ -44,6 +44,7 @@ export interface AppUiHandlerBundle {
   handleUpscaleSource: () => Promise<void>;
   handleUpscaleOutput: () => Promise<void>;
   handleExportTracer: () => Promise<void>;
+  handleExportStill: () => Promise<void>;
   exportingVideo: boolean;
   videoExportProgress: number;
   videoExportSettings: VideoExportSettings;
@@ -93,7 +94,7 @@ export interface AppUIRefsProps {
   previewSeparatedRef: RefObject<HTMLCanvasElement | null>;
   overlaySeparatedRef: RefObject<HTMLCanvasElement | null>;
   previewTracerRef: RefObject<HTMLCanvasElement | null>;
-  rendererRef: ChromashiftRefs['rendererRef'];
+  renderHostRef: ChromashiftRefs['renderHostRef'];
 }
 
 export interface AppUIMainViewportProps {
@@ -192,6 +193,7 @@ export interface AppUIControlProps {
   handleResetInspectView: () => void;
   exportingTracer: boolean;
   handleExportTracer: () => Promise<void>;
+  handleExportStill: () => Promise<void>;
   exportingVideo: boolean;
   videoExportProgress: number;
   videoExportSettings: VideoExportSettings;
@@ -308,6 +310,7 @@ export interface AppUIControlProps {
   upscaleBusy: boolean;
   upscaleProgress: number;
   upscaleInfo: string;
+  upscaleError: string;
   engineMode: EngineMode;
   setEngineMode: (mode: EngineMode) => void;
   wasmAvailable: boolean;
@@ -343,12 +346,20 @@ export interface AppUIControlProps {
   onRemoveMidiBinding: (param: ParamPath) => void;
 }
 
+/** The timeline panel under the stage (`TimelinePanel.tsx`). */
+export interface AppUITimelineProps {
+  timeline: import('../state/types').TimelineSlice;
+  timelineLayerCount: number;
+  timelineControls: import('./TimelinePanel').TimelineControls;
+}
+
 export type AppUIProps =
   AppUIRefsProps &
   AppUIMainViewportProps &
   AppUIPreviewStripProps &
   AppUIChromeProps &
-  AppUIControlProps;
+  AppUIControlProps &
+  AppUITimelineProps;
 
 export type MainViewportProps = Pick<
   AppUIRefsProps,
@@ -375,6 +386,25 @@ export type MainViewportProps = Pick<
     | 'onQuadLayerCycle'
   >;
 
+/**
+ * Layout state `AppUI` owns itself (not part of the store-derived `AppUIProps`):
+ * whether the control panel is collapsed. Below `sm` an open panel is a drawer
+ * over the whole screen, so the chrome behind it is hidden while it is open.
+ */
+export interface ChromeLayoutProps {
+  controlsCollapsed: boolean;
+}
+
+/** Layout/status state `AppUI` derives for the preview strip. */
+export interface PreviewStripStatusProps {
+  /**
+   * The WebGL diagnostic backend refreshes the Separated and Tracer thumbnails
+   * only while paused (reading pixels back while it draws drains the context),
+   * so while it plays they are blank or stale — the tiles say so.
+   */
+  thumbnailsNeedPause: boolean;
+}
+
 export type PreviewStripProps = Pick<
   AppUIRefsProps,
   'previewOriginalRef' | 'previewSeparatedRef' | 'previewTracerRef'
@@ -382,9 +412,22 @@ export type PreviewStripProps = Pick<
   Pick<
     AppUIPreviewStripProps,
     'tracerPreviewFrozen' | 'setTracerPreviewFrozen' | 'livePreviewEnabled' | 'setLivePreviewEnabled'
-  >;
+  > &
+  ChromeLayoutProps &
+  PreviewStripStatusProps;
 
-export type ChromeShellProps = AppUIChromeProps & {
-  showChrome: boolean;
-  showKioskRemote: boolean;
-};
+/** What `Notices` and `GpuErrorOverlay` show — the rest of the chrome props go to `ChromeShell`. */
+type NoticeChromeKeys =
+  | 'gpuError'
+  | 'onRetryGpu'
+  | 'onDismissGpuError'
+  | 'isGpuRetrying'
+  | 'specificImageError'
+  | 'setSpecificImageError';
+
+export type ChromeShellProps = Omit<AppUIChromeProps, NoticeChromeKeys> &
+  ChromeLayoutProps & {
+    showChrome: boolean;
+    showKioskRemote: boolean;
+    onToggleControls: () => void;
+  };

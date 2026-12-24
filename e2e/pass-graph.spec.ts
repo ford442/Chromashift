@@ -5,7 +5,12 @@ import { encodePresetParam } from './helpers/presetParam';
 import { waitForWebGL } from './helpers/renderer';
 import { STRUCTURED_FIXTURE_PNG } from './helpers/structuredFixture';
 import { frameDifference, frameDistinctColours, type CanvasFrame } from './helpers/gpuCanvasReadback';
-import { UPDATING_FRAME_GOLDENS, readFrameGolden, writeFrameGolden } from './helpers/framePng';
+import {
+  UPDATING_FRAME_GOLDENS,
+  hideChromeForFrameGoldens,
+  readFrameGolden,
+  writeFrameGolden,
+} from './helpers/framePng';
 
 /**
  * Distinct colours in the main canvas, read from the canvas itself so no UI
@@ -23,7 +28,7 @@ async function canvasDistinctColours(page: Page): Promise<number> {
     context.drawImage(canvas, 0, 0);
     const { data } = context.getImageData(0, 0, copy.width, copy.height);
     const seen = new Set<number>();
-    for (let i = 0; i < data.length; i += 4) seen.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+    for (let i = 0; i < data.length; i += 4) seen.add((data[i]! << 16) | (data[i + 1]! << 8) | data[i + 2]!);
     return seen.size;
   });
 }
@@ -105,6 +110,7 @@ async function openWebglScene(page: Page, query: string): Promise<void> {
     body: STRUCTURED_FIXTURE_PNG,
   }));
   await page.setViewportSize(GOLDEN_VIEWPORT);
+  await hideChromeForFrameGoldens(page);
   await page.goto(`/?renderer=webgl${query}&preset=${FROZEN_SCENE}`);
   await waitForWebGL(page);
 }
@@ -264,6 +270,53 @@ test.describe('pass graph', () => {
       await expect.poll(() => canvasDistinctColours(page), { timeout: 15_000 }).toBeGreaterThan(8);
     });
   }
+
+  test('refuses ?graph=particles by name and draws the default graph, not black', async ({ page }) => {
+    // WebGL2 has no compute stage: the chain's compute nodes are refused at
+    // compile time, naming the first, and the frame is the default graph's.
+    await openWebglScene(page, '&graph=particles');
+    await page.waitForFunction(() => window.passGraphExecuting === 'default');
+
+    const crumbs = await page.evaluate(() => ({
+      name: window.passGraphName,
+      error: window.passGraphError,
+      slots: window.passGraphSlotsExecuting,
+      executed: window.passGraphExecutedPasses,
+      bufferBytes: window.passGraphBufferBytes ?? 0,
+    }));
+    expect(crumbs.name).toBe('particles');
+    expect(crumbs.error).toMatch(
+      /^unsupported-node: The webgl backend has no compute stage: node kind 'emit' \(node 'particles-emit'\) is a compute node\.$/,
+    );
+    expect(crumbs.slots).toEqual({ main: 'default' });
+    expect(crumbs.executed).toEqual(['layer0', 'layer1', 'layer2', 'tracer-below', 'tracer-above', 'composite']);
+    expect(crumbs.bufferBytes).toBe(0);
+
+    await expect.poll(() => canvasDistinctColours(page), { timeout: 15_000 }).toBeGreaterThan(8);
+  });
+
+  test('refuses ?graph=recurse by name and draws the default graph, not black', async ({ page }) => {
+    // The WebGL executor has no previous-slot binding for a loop history: the
+    // loop is refused at compile time, naming the node, and the hand-written
+    // persistence pass does not stand in for it.
+    await openWebglScene(page, '&graph=recurse');
+    await page.waitForFunction(() => window.passGraphExecuting === 'default');
+
+    const crumbs = await page.evaluate(() => ({
+      name: window.passGraphName,
+      error: window.passGraphError,
+      slots: window.passGraphSlotsExecuting,
+      executed: window.passGraphExecutedPasses,
+    }));
+    expect(crumbs.name).toBe('recurse');
+    expect(crumbs.error).toMatch(
+      /^unsupported-node: The webgl backend cannot close a feedback loop: node 'recurse-loop' is a 'history' with loop\./,
+    );
+    expect(crumbs.slots).toEqual({ main: 'default' });
+    expect(crumbs.executed).toEqual(['layer0', 'layer1', 'layer2', 'tracer-below', 'tracer-above', 'composite']);
+
+    await expect.poll(() => canvasDistinctColours(page), { timeout: 15_000 }).toBeGreaterThan(8);
+  });
 
   test('a different shape draws different pixels: ?graph=feedback is not the default graph', async ({ page }) => {
     await openWebglScene(page, '&graph=feedback');

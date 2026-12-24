@@ -1,179 +1,163 @@
-import { useEffect, useRef } from 'react';
-import { GPU_TIMING_HISTORY_SIZE } from '../engine/webgpu/GpuTimestampProfiler';
+import { useEffect } from 'react';
 import { buildRendererState } from '../engine/buildRendererState';
-import { effectiveLayerScaleForMultiView, isQuadCompareLayout, isTwoSlotCompareLayout } from '../engine/compareViews';
-import { advanceAngles } from '../engine/math/rotation';
+import { isClassicProfile } from '../engine/color/colorProfile';
+import { resolveColorProfile } from '../engine/color/colorProfileLibrary';
+import { effectiveLayerScaleForMultiView, isTwoSlotCompareLayout } from '../engine/compareViews';
+import type { RenderLoopInput } from '../engine/render/protocol';
 import { renderTelemetry } from '../engine/telemetryStore';
-import { MAIN_VIEW_MODES } from '../engine/viewModes';
-import { isXrImmersiveActive } from '../engine/xr/xrSupport';
+import { timelineClock } from '../engine/timeline/timelineClock';
+import { getParam } from '../state/params';
 import { applySettingsToState } from '../state/chromashiftReducer';
-import type { ReactiveModulation } from '../engine/reactive/types';
+import type { ChromashiftState } from '../state/types';
 import type { ChromashiftRefs, ChromashiftStore } from './useChromashiftStore';
 
+/** Keys recorded while playing snap to this grid (ms). */
+const RECORD_GRID_MS = 50;
+
+/** The profile the main frame's LUT is baked from, or `null` for Classic (no LUT). */
+function profileLutSource(state: ChromashiftState): RenderLoopInput['colorProfile'] {
+  const { profile } = resolveColorProfile(state.layers.colorProfileId, state.layers.colorProfile);
+  return isClassicProfile(profile) ? null : profile;
+}
+
+/**
+ * What the live loop draws, from the store: the main canvas's frame and
+ * compare slot B's, built here with every override that does not depend on
+ * the tick. The render service writes the angles (and the reactive and
+ * multi-view overrides) each frame (`engine/render/RenderService.ts`).
+ */
+function buildRenderLoopInput(state: ChromashiftState, running: boolean): RenderLoopInput {
+  const compareView = state.ui.compareView;
+  const layout = compareView.layout;
+  let compareB: RenderLoopInput['compareB'] = null;
+  if (isTwoSlotCompareLayout(layout)) {
+    const stateB = applySettingsToState(state, compareView.slotB.settings);
+    compareB = {
+      state: buildRendererState(stateB, stateB.layers.angles, {
+        layerScale: effectiveLayerScaleForMultiView(stateB.layers.scale, layout).scale,
+        tracerScale: effectiveLayerScaleForMultiView(stateB.tracers.scale, layout).scale,
+        livePreviewEnabled: false,
+        profilePerformance: false,
+      }),
+      extensions: stateB.layers.extensions,
+      fps: stateB.engine.fps,
+      syncPlay: compareView.syncPlay,
+    };
+  }
+  return {
+    running,
+    fps: state.engine.fps,
+    extensions: state.layers.extensions,
+    reactive: state.reactive.enabled,
+    main: buildRendererState(state, state.layers.angles),
+    colorProfile: profileLutSource(state),
+    layout,
+    compareB,
+    hud: { enabled: state.output.performanceHudEnabled, autoDegrade: state.output.performanceAutoDegrade },
+  };
+}
+
+/**
+ * The page's half of the render loop. The loop itself — the angle clock, the
+ * main and compare-B draws, the timings — runs in the render service on its
+ * own clock (`animation-angles` / `main-render` / `render-telemetry`). This
+ * hook tells it what to draw on every store change, forwards reactive input
+ * each page frame, and brings its telemetry back into `renderTelemetry` and
+ * its auto-degrade back into the store.
+ */
 export function useAnimationLoop(refs: ChromashiftRefs, store: ChromashiftStore): void {
   const { state, actions } = store;
-  const gpuReady = state.engine.gpuReady;
-  const exportingVideo = state.ui.exportingVideo;
-  const autoDegradeAppliedRef = useRef(false);
-  const frameHistoryRef = useRef<number[]>([]);
-  const {
-    animAnglesRef,
-    animAnglesBRef,
-    rendererBRef,
-    lastAngleSyncRef,
-    lastRenderMetricSyncRef,
-    rendererRef,
-    orchestratorRef,
-    renderStateRef,
-    reactiveModRef,
-    frameClockRef,
-  } = refs;
+  const running = state.engine.gpuReady && !state.ui.exportingVideo;
+  const reactiveEnabled = state.reactive.enabled;
+  const timelinePlaying = state.timeline.transport === 'playing' && state.timeline.document !== null;
+  const { renderHostRef, reactiveModRef, frameClockRef, timelinePlayerRef, renderStateRef } = refs;
 
+  // On every store change: bring the timeline player in step (transport,
+  // manual overrides, record), then post what to draw — the store's state with
+  // the timeline applied at the playhead.
   useEffect(() => {
-    autoDegradeAppliedRef.current = false;
-  }, [state.output.performanceAutoDegrade]);
-
-  useEffect(() => {
-    if (!state.output.performanceHudEnabled) {
-      frameHistoryRef.current = [];
-      renderTelemetry.setFrameTimeHistory([]);
+    const player = timelinePlayerRef.current;
+    const now = frameClockRef.current.now();
+    const { moved } = player.update(state, now);
+    if (state.timeline.recordArmed && moved.length > 0) {
+      // A drag during playback writes on every store change; a 50 ms grid
+      // merges those into one key per slot. Paused, the key lands exactly.
+      const position = player.positionMs(now);
+      const timeMs = player.playing ? Math.round(position / RECORD_GRID_MS) * RECORD_GRID_MS : position;
+      for (const path of moved) {
+        const value = getParam(state, path);
+        if (value !== undefined) actions.dispatch({ type: 'timeline/upsertKey', path, timeMs, value });
+      }
     }
+    timelineClock.publish(player.positionMs(now));
+    renderHostRef.current.setLoop(buildRenderLoopInput(player.effectiveState(state, now), running));
+  }, [renderHostRef, timelinePlayerRef, frameClockRef, state, running, actions]);
+
+  // While the timeline plays: advance the playhead each frame (`input`, so
+  // reactive input in the same phase reads this frame's performance through
+  // the player's cache) and post the frame's state before `modulate` (`sources`).
+  // A non-looping play that runs off the end pauses on its last frame.
+  useEffect(() => {
+    if (!running || !timelinePlaying) return;
+    const clock = frameClockRef.current;
+    const player = timelinePlayerRef.current;
+    const host = renderHostRef.current;
+    let ended = false;
+    const unregisterClock = clock.register('input', ({ now }) => {
+      timelineClock.publish(player.positionMs(now));
+      if (!ended && player.ended(now)) {
+        ended = true;
+        actions.dispatch({ type: 'timeline/transport', transport: 'paused', positionMs: player.durationMs });
+      }
+    }, 'timeline-clock');
+    const unregisterForward = clock.register('sources', ({ now }) => {
+      host.setLoop(buildRenderLoopInput(player.effectiveState(renderStateRef.current, now), true));
+    }, 'timeline-forward');
+    return () => {
+      unregisterClock();
+      unregisterForward();
+    };
+  }, [running, timelinePlaying, frameClockRef, timelinePlayerRef, renderHostRef, renderStateRef, actions]);
+
+  // Unmounted: nothing draws until a loop owner asks again.
+  useEffect(() => {
+    const host = renderHostRef.current;
+    return () => host.stopLoop();
+  }, [renderHostRef]);
+
+  useEffect(() => {
+    if (!state.output.performanceHudEnabled) renderTelemetry.setFrameTimeHistory([]);
   }, [state.output.performanceHudEnabled]);
 
   useEffect(() => {
-    if (!gpuReady || exportingVideo) return;
-    const clock = frameClockRef.current;
-
-    // What `modulate` decided for this tick, for `render` and `telemetry` to use.
-    let last: number | null = null;
-    let due = false;
-    let angles = animAnglesRef.current;
-    let mod: ReactiveModulation | null = null;
-
-    // modulate: is a frame due at the session fps, and where are the layers?
-    const unregisterModulate = clock.register('modulate', ({ now }) => {
-      const current = renderStateRef.current;
-      due = false;
-      if (current.ui.exportingVideo) return;
-
-      const msPerFrame = 1000 / current.engine.fps;
-      // The first tick renders: `now - (now - msPerFrame)` can round to a hair
-      // under a frame, so compute it rather than seeding `last` with it.
-      const delta = last === null ? msPerFrame : now - last;
-      if (delta < msPerFrame) return;
-      last = now - (delta % msPerFrame);
-      due = true;
-
-      // Written by reactive input's `input` task, so it is this tick's.
-      mod = current.reactive.enabled ? reactiveModRef.current : null;
-      const extensions = mod?.extensions ?? current.layers.extensions;
-      angles = advanceAngles(animAnglesRef.current, extensions, current.engine.fps);
-      animAnglesRef.current = angles;
-    }, 'animation-angles');
-
-    const unregisterRender = clock.register('render', () => {
-      if (!due) return;
-      const current = renderStateRef.current;
-      const renderOverrides: Partial<import('../engine/types/RendererState').RendererState> = mod
-        ? {
-            tracerAboveIntensity: mod.tracerAboveIntensity,
-            tracerBelowIntensity: mod.tracerBelowIntensity,
-            avgLuminance: mod.avgLuminance,
-          }
-        : {};
-
-      const compareView = current.ui.compareView;
-      const rendererB = rendererBRef.current;
-      const compareLayout = compareView.layout;
-      const twoSlotActive = isTwoSlotCompareLayout(compareLayout) && rendererB !== null;
-      const quadActive = isQuadCompareLayout(compareLayout);
-      if (twoSlotActive || quadActive) {
-        renderOverrides.layerScale = effectiveLayerScaleForMultiView(current.layers.scale, compareLayout).scale;
-        renderOverrides.tracerScale = effectiveLayerScaleForMultiView(current.tracers.scale, compareLayout).scale;
-      }
-      if (quadActive) {
-        renderOverrides.mainViewMode = MAIN_VIEW_MODES.PROCESSED_COMPOSITE;
-        renderOverrides.showTracerView = false;
-        renderOverrides.livePreviewEnabled = false;
-        renderOverrides.profilePerformance = false;
-      }
-      // While immersive, the headset is the output: `useWebXr` registers its own render task.
-      if (isXrImmersiveActive()) return;
-
-      orchestratorRef.current?.reconfigureIfNeeded();
-      rendererRef.current?.render(buildRendererState(current, angles, renderOverrides, 'main'));
-
-      if (twoSlotActive && rendererB) {
-        const stateB = applySettingsToState(current, compareView.slotB.settings);
-        const anglesB = compareView.syncPlay
-          ? angles
-          : (animAnglesBRef.current = advanceAngles(
-              animAnglesBRef.current,
-              stateB.layers.extensions,
-              stateB.engine.fps,
-            ));
-        rendererB.render(buildRendererState(stateB, anglesB, {
-          layerScale: effectiveLayerScaleForMultiView(stateB.layers.scale, compareLayout).scale,
-          tracerScale: effectiveLayerScaleForMultiView(stateB.tracers.scale, compareLayout).scale,
-          livePreviewEnabled: false,
-          profilePerformance: false,
-        }, 'compareB'));
-      }
-    }, 'main-render');
-
-    const unregisterTelemetry = clock.register('telemetry', ({ now }) => {
-      if (!due) return;
-      const current = renderStateRef.current;
-      if (now - lastAngleSyncRef.current > 200) {
-        lastAngleSyncRef.current = now;
-        renderTelemetry.setAngles(angles);
-      }
-
-      if (now - lastRenderMetricSyncRef.current <= 200) return;
-      lastRenderMetricSyncRef.current = now;
-      const timing = rendererRef.current?.getRenderTiming();
-      if (!timing) return;
-      renderTelemetry.setRenderCpuTiming({ last: timing.lastCpuMs, avg: timing.averageCpuMs });
-      renderTelemetry.setRenderGpuTiming(timing.gpu);
-      if (!current.output.performanceHudEnabled) return;
-
-      const gpuTotal = timing.gpu.last?.totalGpuMs ?? 0;
-      const frameMs = Math.max(timing.lastCpuMs, gpuTotal);
-      frameHistoryRef.current.push(frameMs);
-      if (frameHistoryRef.current.length > GPU_TIMING_HISTORY_SIZE) {
-        frameHistoryRef.current.shift();
-      }
-      renderTelemetry.setFrameTimeHistory([...frameHistoryRef.current]);
-
-      const budgetMs = 1000 / current.engine.fps;
-      const overBudget = frameMs > budgetMs;
-      renderTelemetry.setPerformanceBudgetExceeded(overBudget);
-
-      if (overBudget && current.output.performanceAutoDegrade && !autoDegradeAppliedRef.current) {
-        autoDegradeAppliedRef.current = true;
-        rendererRef.current?.setAntialiasing(false);
-        actions.applyPerformanceDegrade();
-      }
-    }, 'render-telemetry');
-
+    const host = renderHostRef.current;
+    const offTelemetry = host.on('telemetry', (telemetry) => {
+      if (telemetry.angles) renderTelemetry.setAngles(telemetry.angles);
+      if (telemetry.cpu) renderTelemetry.setRenderCpuTiming(telemetry.cpu);
+      if (telemetry.gpu) renderTelemetry.setRenderGpuTiming(telemetry.gpu);
+      if (telemetry.frameHistory) renderTelemetry.setFrameTimeHistory(telemetry.frameHistory);
+      if (telemetry.overBudget !== undefined) renderTelemetry.setPerformanceBudgetExceeded(telemetry.overBudget);
+      if (telemetry.liveLuminance !== undefined) renderTelemetry.setLiveLuminance(telemetry.liveLuminance);
+    });
+    const offDegrade = host.on('perf-degrade', () => actions.applyPerformanceDegrade());
     return () => {
-      unregisterModulate();
-      unregisterRender();
-      unregisterTelemetry();
+      offTelemetry();
+      offDegrade();
     };
-  }, [
-    actions,
-    gpuReady,
-    exportingVideo,
-    frameClockRef,
-    animAnglesRef,
-    animAnglesBRef,
-    rendererBRef,
-    lastAngleSyncRef,
-    lastRenderMetricSyncRef,
-    rendererRef,
-    orchestratorRef,
-    renderStateRef,
-    reactiveModRef,
-  ]);
+  }, [renderHostRef, actions]);
+
+  // sources: hand this frame's reactive modulation (written by the `input`
+  // phase) to the renderer before its `modulate` reads it. In-process it
+  // lands at once; the render worker keeps the latest it was sent.
+  useEffect(() => {
+    if (!running || !reactiveEnabled) return;
+    const host = renderHostRef.current;
+    const unregister = frameClockRef.current.register('sources', () => {
+      host.setModulation(reactiveModRef.current);
+    }, 'reactive-forward');
+    return () => {
+      unregister();
+      host.setModulation(null);
+    };
+  }, [running, reactiveEnabled, renderHostRef, frameClockRef, reactiveModRef]);
 }

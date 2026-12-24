@@ -5,8 +5,13 @@ import type { ChromashiftRenderer } from './types/RendererContracts';
 import type { RendererState } from './types/RendererState';
 import { MAIN_VIEW_MODES } from './viewModes';
 
-/** Thumbnail edge length for side previews. */
-export const STATIONARY_PREVIEW_SIZE = 128;
+/**
+ * Thumbnail edge length for side previews. The Preview strip's canvases are this
+ * size too, so a thumbnail is blitted 1:1 and CSS does the only scaling. It was
+ * 128 on a 300 px canvas — a 2.3x bilinear stretch, which is what read as
+ * "heavily blurred" on the Separated and Tracer tiles (#270).
+ */
+export const STATIONARY_PREVIEW_SIZE = 256;
 
 /** Persistence frames at preset angles before capturing the tracer thumbnail. */
 export const STATIONARY_TRACER_WARMUP_FRAMES = 24;

@@ -85,6 +85,11 @@ function mockSession(primaryContext: GPUCanvasContext): WebGpuSession {
       grantedOptionalFeatures: [],
       missingRequestedFeatures: [],
       timestampQueryAvailable: false,
+      deviceLimits: {
+        maxTextureDimension2D: 8192,
+        maxStorageBuffersInFragmentStage: 8,
+        maxStorageTexturesInFragmentStage: 4,
+      },
     },
     timestampQueryAvailable: false,
     reconfigure: vi.fn(),
@@ -137,7 +142,7 @@ describe('RendererOrchestrator', () => {
     const deps = createMockDeps();
     const onRuntimeError = vi.fn();
 
-    const { orchestrator, primarySlot, backend, fallbackReason } = await RendererOrchestrator.bootstrap({
+    const { orchestrator, primarySlot, backend } = await RendererOrchestrator.bootstrap({
       primaryCanvas: canvas,
       antialias: true,
       backend: 'webgpu',
@@ -145,7 +150,6 @@ describe('RendererOrchestrator', () => {
     }, deps);
 
     expect(backend).toBe('webgpu');
-    expect(fallbackReason).toBeNull();
     expect(primarySlot.id).toBe(PRIMARY_SLOT_ID);
     expect(primarySlot.canvas).toBe(canvas);
     expect(orchestrator.slotIds()).toEqual([PRIMARY_SLOT_ID]);
@@ -154,6 +158,46 @@ describe('RendererOrchestrator', () => {
     expect(orchestrator.gpuImageAnalysisRef()).toBeTruthy();
     expect(deps.bootstrapWebGpu).toHaveBeenCalledOnce();
     expect(deps.createWebGPURenderer).toHaveBeenCalledOnce();
+  });
+
+  // The headless renderer's path (docs/HEADLESS.md): no canvas anywhere.
+  it('bootstraps the primary slot onto an offscreen target', async () => {
+    const target = mockWebGpuContext();
+    const renderer = { ...mockRenderer(), setPassGraph: vi.fn() } as unknown as ChromashiftRenderer;
+    const deps = createMockDeps({
+      bootstrapWebGpu: vi.fn(async (options) => mockSession(options.target as GPUCanvasContext)),
+      createWebGPURenderer: vi.fn(async () => renderer),
+    });
+
+    const { orchestrator, primarySlot } = await RendererOrchestrator.bootstrap({
+      primaryTarget: target,
+      primaryFormat: 'rgba8unorm',
+      backend: 'webgpu',
+    }, deps);
+
+    expect(deps.bootstrapWebGpu).toHaveBeenCalledWith(expect.objectContaining({ target, format: 'rgba8unorm' }));
+    expect(vi.mocked(deps.bootstrapWebGpu).mock.calls[0]![0]).not.toHaveProperty('canvas');
+    expect(primarySlot).toMatchObject({ id: PRIMARY_SLOT_ID, canvas: null, webgpuContext: target });
+    expect(deps.createWebGPURenderer).toHaveBeenCalledWith(expect.anything(), target, expect.anything(), false);
+
+    const source = presetGraphSource('default');
+    orchestrator.setPassGraph(source);
+    expect(renderer.setPassGraph).toHaveBeenCalledWith(source, { slot: PRIMARY_SLOT_ID, primary: true });
+  });
+
+  it('takes exactly one of a canvas and an offscreen target, and the target only on WebGPU', async () => {
+    const deps = createMockDeps();
+    await expect(RendererOrchestrator.bootstrap({ primaryCanvas: undefined, backend: 'webgpu' }, deps))
+      .rejects.toThrow(/exactly one of primaryCanvas and primaryTarget/);
+    await expect(RendererOrchestrator.bootstrap({
+      primaryCanvas: mockCanvas('main'),
+      primaryTarget: mockWebGpuContext(),
+      backend: 'webgpu',
+    }, deps)).rejects.toThrow(/exactly one of primaryCanvas and primaryTarget/);
+    await expect(RendererOrchestrator.bootstrap({ primaryTarget: mockWebGpuContext(), backend: 'webgl' }, deps))
+      .rejects.toThrow(/WebGL backend presents to a canvas/);
+    expect(deps.bootstrapWebGpu).not.toHaveBeenCalled();
+    expect(deps.createWebGL2Context).not.toHaveBeenCalled();
   });
 
   it('adds and removes secondary WebGPU slots', async () => {

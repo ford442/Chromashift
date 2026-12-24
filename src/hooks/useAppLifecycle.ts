@@ -10,7 +10,7 @@ export function useCanvasResize(
   imageAspect: number,
   compareLayout: import('../engine/compareViews').CompareLayoutMode = 'single',
 ): void {
-  const { containerRef, mainCanvasRef, mainViewportRef, orchestratorRef, canvasARef, canvasBRef, canvasCRef } = refs;
+  const { mainCanvasRef, mainViewportRef, renderHostRef, canvasARef, canvasBRef, canvasCRef } = refs;
   const dual = compareLayout === 'dual';
   const quad = isQuadCompareLayout(compareLayout);
   const twoSlot = isTwoSlotCompareLayout(compareLayout);
@@ -18,19 +18,24 @@ export function useCanvasResize(
 
   useEffect(() => {
     const mainCanvas = mainCanvasRef.current;
-    const container = containerRef.current;
     const mainViewport = mainViewportRef.current;
-    if (!mainCanvas || !container || !mainViewport) return;
+    // The canvas fits the *stage* — the grid cell the layout gives it beside the
+    // control panel and between the bars (#270) — not the whole window.
+    const stage = mainViewport?.parentElement;
+    if (!mainCanvas || !mainViewport || !stage) return;
 
     function resizeCanvas() {
-      const containerEl = containerRef.current;
       const mainCanvasEl = mainCanvasRef.current;
       const mainViewportEl = mainViewportRef.current;
+      const containerEl = mainViewportEl?.parentElement;
       if (!mainCanvasEl || !containerEl || !mainViewportEl) return;
 
       const maxSize = window.innerHeight * 0.95;
       const containerW = containerEl.clientWidth;
       const containerH = containerEl.clientHeight;
+      // The stage has no size while the panel is a full-screen drawer or the
+      // window is collapsed to nothing; sizing a canvas to 0 is an error in WebGPU.
+      if (containerW < 1 || containerH < 1) return;
 
       const boxW = containerW;
       const boxH = Math.floor(Math.min(maxSize, containerH));
@@ -76,16 +81,13 @@ export function useCanvasResize(
       const canvasCssH = quad ? (cssH - 2) / 2 : cssH;
 
       let gpuResizeNeeded = false;
+      const host = renderHostRef.current;
 
+      // Through the host: a canvas handed to the render worker cannot be
+      // sized from here, so the new size is a message (and the host tracks it).
       const resizeOne = (canvas: HTMLCanvasElement | null, w: number, h: number) => {
         if (!canvas) return;
-        const nextW = Math.floor(w * dpr);
-        const nextH = Math.floor(h * dpr);
-        if (canvas.width !== nextW || canvas.height !== nextH) {
-          canvas.width = nextW;
-          canvas.height = nextH;
-          gpuResizeNeeded = true;
-        }
+        if (host.sizeCanvas(canvas, Math.floor(w * dpr), Math.floor(h * dpr))) gpuResizeNeeded = true;
       };
 
       if (quad) {
@@ -100,21 +102,19 @@ export function useCanvasResize(
         }
       }
 
-      if (gpuResizeNeeded) {
-        orchestratorRef.current?.resizeAll();
-      }
+      if (gpuResizeNeeded) host.flushResize();
     }
 
     resizeCanvas();
     const observer = new ResizeObserver(resizeCanvas);
-    observer.observe(container);
+    observer.observe(stage);
     window.addEventListener('resize', resizeCanvas);
 
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', resizeCanvas);
     };
-  }, [containerRef, mainCanvasRef, mainViewportRef, orchestratorRef, canvasARef, canvasBRef, canvasCRef, squareCanvas, imageAspect, dual, quad, twoSlot, multiCell]);
+  }, [mainCanvasRef, mainViewportRef, renderHostRef, canvasARef, canvasBRef, canvasCRef, squareCanvas, imageAspect, dual, quad, twoSlot, multiCell]);
 }
 
 export function useWasmEngineLoader(
@@ -133,23 +133,23 @@ export function useWasmEngineLoader(
 export function useCollisionStatsPoll(
   refs: ChromashiftRefs,
   gpuReady: boolean,
+  backend: import('../engine/types/RendererContracts').RendererBackend,
   setCollisionStats: (stats: CollisionStats) => void,
 ): void {
-  const { rendererRef } = refs;
+  const { renderHostRef } = refs;
 
   useEffect(() => {
-    if (!gpuReady || !rendererRef.current) return;
+    // A WebGL pixel-pack map drains every pass still queued on this context.
+    // On a deferred driver that is a multi-second hitch on the animation
+    // thread, so the live collision poll stays on the WebGPU readback path.
+    if (!gpuReady || backend === 'webgl') return;
+    const host = renderHostRef.current;
     let cancelled = false;
 
     const requestStats = () => {
-      const renderer = rendererRef.current;
-      // A WebGL pixel-pack map drains every pass still queued on this context.
-      // On a deferred driver that is a multi-second hitch on the animation
-      // thread, so the live collision poll stays on the WebGPU readback path.
-      if (!renderer || renderer.backend === 'webgl') return;
-      renderer.requestCollisionStats((stats) => {
-        if (!cancelled) setCollisionStats(stats);
-      });
+      void host.collisionStats().then((stats) => {
+        if (stats && !cancelled) setCollisionStats(stats);
+      }, () => {});
     };
 
     requestStats();
@@ -158,5 +158,5 @@ export function useCollisionStatsPoll(
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [rendererRef, gpuReady, setCollisionStats]);
+  }, [renderHostRef, gpuReady, backend, setCollisionStats]);
 }

@@ -2,8 +2,16 @@
  * WebGPU canvas configuration: SDR / `hdr-extended` presentation, and the
  * page-lifetime tone-mapping and HDR probes that keep every reconfigure cheap.
  */
-import { HDR_CANVAS_FORMAT, type CanvasPresentation } from '../gpu/gpuOptions';
+import {
+  HDR_CANVAS_FORMAT,
+  RENDERER_CANVAS_OPTIONS_MATRIX,
+  webGpuCanvasUsage,
+  type CanvasPresentation,
+} from '../gpu/gpuOptions';
 import { publishDiagnostics } from '../diagnostics';
+import { configurePresentation } from '../gpu/renderCanvas';
+import { resolvePresentation } from '../color/presentation';
+import type { PresentationTarget } from './presentationTarget';
 
 export interface WebGpuCanvasOptions {
   colorSpace?: PredefinedColorSpace;
@@ -14,6 +22,12 @@ export interface WebGpuCanvasOptions {
    * Falls back to `sdr` wherever the UA cannot honour it.
    */
   presentation?: CanvasPresentation;
+  /**
+   * Debug only (`__renderDebug.readPresentedFrame`): the canvas texture is
+   * also `COPY_SRC`, so a frame can be read back after it is drawn. Usage
+   * changes what may be done with the texture, not what is drawn into it.
+   */
+  readback?: boolean;
 }
 
 export function buildWebGpuCanvasConfiguration(
@@ -25,12 +39,16 @@ export function buildWebGpuCanvasConfiguration(
   const config: GPUCanvasConfiguration = {
     device,
     format: hdr ? HDR_CANVAS_FORMAT : format,
-    alphaMode: 'opaque',
-    // Render target only. Nothing copies out of the swap chain — previews,
-    // exports and the collision-stats blit all read offscreen targets — and
-    // an unused COPY_SRC can keep the compositor off its scanout path.
-    usage: GPUTextureUsage.RENDER_ATTACHMENT,
-    colorSpace: options?.colorSpace ?? 'srgb',
+    // Alpha mode and usage are the matrix's (`gpu/gpuOptions.ts`).
+    alphaMode: RENDERER_CANVAS_OPTIONS_MATRIX.webgpu.alphaMode,
+    usage: webGpuCanvasUsage(options?.readback === true),
+    // The tag follows the pixel path `color/presentation.ts` decides: the
+    // compositor converts into Display P3 before the canvas is tagged it,
+    // and Canvas HDR stays extended sRGB.
+    colorSpace: resolvePresentation({
+      colorSpace: options?.colorSpace === 'display-p3' ? 'display-p3' : 'srgb',
+      presentation: hdr ? 'hdr-extended' : 'sdr',
+    }).space,
   };
 
   if (hdr) {
@@ -86,13 +104,14 @@ export function getCanvasToneMappingSupport(): boolean | null {
  * caller falls back to configure-and-catch — once.
  */
 function probeToneMappingFromConfiguration(
-  context: GPUCanvasContext,
+  context: PresentationTarget,
   mode: GPUCanvasToneMappingMode = 'standard',
   format?: GPUTextureFormat,
 ): boolean | null {
-  const readConfiguration = (context as GPUCanvasContext & {
-    getConfiguration?: () => GPUCanvasConfiguration | null;
-  }).getConfiguration;
+  // Absent on a canvas context before Chrome 131.
+  // Only probed for here; it is invoked below with `.call(context)`.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const readConfiguration = context.getConfiguration;
   if (typeof readConfiguration !== 'function') return null;
   try {
     const applied = readConfiguration.call(context);
@@ -109,14 +128,14 @@ function probeToneMappingFromConfiguration(
  * format or tone mapping. The result is cached either way.
  */
 function tryConfigureHdrCanvas(
-  context: GPUCanvasContext,
+  context: PresentationTarget,
   device: GPUDevice,
   format: GPUTextureFormat,
   options: WebGpuCanvasOptions,
 ): boolean {
   if (canvasHdrSupported === false) return false;
   try {
-    context.configure(buildWebGpuCanvasConfiguration(device, format, options));
+    configurePresentation(context, buildWebGpuCanvasConfiguration(device, format, options));
   } catch (error) {
     canvasHdrSupported = false;
     console.warn('[Chromashift:GPU] Canvas HDR configure failed; presenting SDR', error);
@@ -140,7 +159,7 @@ function tryConfigureHdrCanvas(
  * actually applied.
  */
 export function configureWebGpuCanvas(
-  context: GPUCanvasContext,
+  context: PresentationTarget,
   device: GPUDevice,
   format: GPUTextureFormat,
   options?: WebGpuCanvasOptions,
@@ -154,7 +173,7 @@ export function configureWebGpuCanvas(
 }
 
 function configureSdrCanvas(
-  context: GPUCanvasContext,
+  context: PresentationTarget,
   device: GPUDevice,
   format: GPUTextureFormat,
   options: WebGpuCanvasOptions,
@@ -166,14 +185,14 @@ function configureSdrCanvas(
 
   // Known-unsupported: configure straight away, no tone mapping, no throw.
   if (canvasToneMappingSupported === false) {
-    context.configure(buildWebGpuCanvasConfiguration(device, format, options));
+    configurePresentation(context, buildWebGpuCanvasConfiguration(device, format, options));
     return;
   }
 
   // Known-supported, or not yet probed. The try/catch below can only fire on
   // the not-yet-probed pass, and its result is cached either way.
   try {
-    context.configure(buildWebGpuCanvasConfiguration(device, format, requested));
+    configurePresentation(context, buildWebGpuCanvasConfiguration(device, format, requested));
   } catch (error) {
     canvasToneMappingSupported = false;
     console.warn(
@@ -181,7 +200,7 @@ function configureSdrCanvas(
       + 'disabling it for this page and retrying without',
       error,
     );
-    context.configure(buildWebGpuCanvasConfiguration(device, format, options));
+    configurePresentation(context, buildWebGpuCanvasConfiguration(device, format, options));
     return;
   }
 
@@ -207,22 +226,31 @@ function configureSdrCanvas(
  * configured for whatever the caller configures next; never throws.
  */
 export function probeCanvasHdr(
-  context: GPUCanvasContext,
+  context: PresentationTarget,
   device: GPUDevice,
   format: GPUTextureFormat,
+  hdrDisplay: boolean = displayReportsHdr(),
 ): { available: boolean; reason: string } {
   const available = tryConfigureHdrCanvas(context, device, format, { presentation: 'hdr-extended' });
   if (!available) {
     return { available, reason: 'canvas toneMapping "extended" / rgba16float not supported by this browser' };
   }
-  const hdrDisplay = typeof matchMedia === 'function'
-    && matchMedia('(dynamic-range: high)').matches;
   return {
     available,
     reason: hdrDisplay
       ? 'extended tone mapping supported; display reports high dynamic range'
       : 'extended tone mapping supported; display reports standard dynamic range (highlights will still clip)',
   };
+}
+
+/**
+ * Whether the page's display reports high dynamic range. Only the page can
+ * ask: a worker has no `matchMedia`, so the render worker is told in its boot
+ * request (`RenderBootRequest.hdrDisplay`) and passes that to
+ * {@link probeCanvasHdr} instead.
+ */
+export function displayReportsHdr(): boolean {
+  return typeof matchMedia === 'function' && matchMedia('(dynamic-range: high)').matches;
 }
 
 export function publishCanvasHdrBreadcrumbs(available: boolean, reason: string): void {

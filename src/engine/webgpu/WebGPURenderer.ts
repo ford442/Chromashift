@@ -41,6 +41,7 @@ import {
   selectInternalColorFormat,
 } from '../gpu/gpuOptions';
 import { publishDiagnostic } from '../diagnostics';
+import type { PresentationTarget } from './presentationTarget';
 import { deviceFeatureLevel } from './adapter';
 import { getCanvasHdrSupport } from './canvasConfig';
 
@@ -104,7 +105,8 @@ export class WebGPURenderer {
   static readonly DIAGNOSTIC_SIZE = GpuReadback.DIAGNOSTIC_SIZE;
 
   private device         : GPUDevice;
-  private context        : GPUCanvasContext;
+  /** The canvas's context, or an offscreen target (`presentationTarget.ts`). */
+  private context        : PresentationTarget;
   private internalFormat : GPUTextureFormat;
   /** The SDR canvas format's inspect/readback layouts at the canonical layer count. */
   public pipelines: WebGPUPipelines;
@@ -162,12 +164,14 @@ export class WebGPURenderer {
   private adoptedGraph: CompiledGraph | null = null;
   /** What the last frame drew (`null`: a cleared frame), `undefined` until published. */
   private drawnGraph: CompiledGraph | null | undefined = undefined;
+  /** `passGraphBufferBytes` as last published; `-1` before the first frame. */
+  private publishedBufferBytes = -1;
   /** The orchestrator slot this renderer draws, and whether it is the primary canvas. */
   private graphSlot = 'main';
   private graphPrimary = true;
   private destroyed = false;
 
-  constructor(device: GPUDevice, context: GPUCanvasContext, format: GPUTextureFormat, enableMSAA = false) {
+  constructor(device: GPUDevice, context: PresentationTarget, format: GPUTextureFormat, enableMSAA = false) {
     this.device  = device;
     this.context = context;
     this.internalFormat = selectInternalColorFormat(device);
@@ -391,6 +395,15 @@ export class WebGPURenderer {
     }
   }
 
+  /** The executor's buffer bytes, on the primary canvas, when they change. */
+  private publishBufferBytes(): void {
+    if (!this.graphPrimary) return;
+    const bytes = this.graphExecutor.bufferBytes();
+    if (bytes === this.publishedBufferBytes) return;
+    this.publishedBufferBytes = bytes;
+    publishDiagnostic('passGraphBufferBytes', bytes);
+  }
+
   /** Name of the graph shape this renderer draws. */
   get passGraphName(): GraphPresetName {
     return this.graphSource.name;
@@ -472,9 +485,8 @@ export class WebGPURenderer {
     const hdrCanvas = canvasTex.format === HDR_CANVAS_FORMAT;
     if (hdrCanvas !== this.presentedHdr) {
       this.presentedHdr = hdrCanvas;
-      if (typeof window !== 'undefined') {
-        publishDiagnostic('canvasHdrNote', canvasHdrInternalNote(hdrCanvas, this.internalFormat));
-      }
+      // A no-op where nothing listens; forwarded to the page from the render worker.
+      publishDiagnostic('canvasHdrNote', canvasHdrInternalNote(hdrCanvas, this.internalFormat));
     }
 
     const enc = this.device.createCommandEncoder();
@@ -586,13 +598,16 @@ export class WebGPURenderer {
         : {}),
     };
 
-    const enc = this.device.createCommandEncoder();
-    this.encodeFrameCore(enc, exportState, output.createView(), width, height, fps, mainView);
-    this.device.queue.submit([enc.finish()]);
-
-    const result = await this.readback.readTexturePixels(output, width, height);
-    output.destroy();
-    return result;
+    try {
+      const enc = this.device.createCommandEncoder();
+      this.encodeFrameCore(enc, exportState, output.createView(), width, height, fps, mainView);
+      this.device.queue.submit([enc.finish()]);
+      return await this.readback.readTexturePixels(output, width, height);
+    } finally {
+      // A failed encode or readback (a lost device, a map that rejects) must
+      // not leak a full-size export target per attempt.
+      output.destroy();
+    }
   }
 
   private encodeFrameCore(
@@ -654,6 +669,9 @@ export class WebGPURenderer {
       profiler?.markLayersEnd(enc);
       profiler?.markMotionEnd(enc);
       profiler?.markMotionFlowEnd(enc);
+      profiler?.markEmitEnd(enc);
+      profiler?.markAdvectEnd(enc);
+      profiler?.markSplatEnd(enc);
       profiler?.markPersistenceEnd(enc);
       profiler?.markCompositorEnd(enc);
       return;
@@ -694,6 +712,9 @@ export class WebGPURenderer {
             profiler?.markMotionEnd(enc);
             profiler?.markMotionFlowEnd(enc);
           },
+          emitEnd: () => profiler?.markEmitEnd(enc),
+          advectEnd: () => profiler?.markAdvectEnd(enc),
+          splatEnd: () => profiler?.markSplatEnd(enc),
           stampEnd: () => profiler?.markPersistenceEnd(enc),
           // An inspect view is the frame's compositor; it is marked below.
           compositorEnd: inspectView ? undefined : () => profiler?.markCompositorEnd(enc),
@@ -701,6 +722,7 @@ export class WebGPURenderer {
       },
       frame,
     );
+    this.publishBufferBytes();
     if (inspectPass) {
       const textures = this.graphExecutor.outputTextures()!;
       this.encodeInspectView(inspectPass, enc, state, mainView, outputView, width, height, {

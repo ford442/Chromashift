@@ -1,10 +1,14 @@
 {
   "name": "chromashift",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
+  "bin": {
+    "chromashift": "bin/chromashift.mjs"
+  },
   "engines": {
-    "node": ">=18"
+    "node": "^20.19.0 || >=22.12.0"
   },
   "scripts": {
     "dev": "vite",
@@ -15,11 +19,14 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:gpu": "CHROMASHIFT_GPU_TESTS=1 vitest run --project gpu",
     "shaders:validate": "node scripts/validate-shaders.mjs",
     "test:e2e": "playwright test",
     "test:e2e:webgl": "playwright test --project=chromium",
     "test:e2e:webgpu": "playwright test --project=chromium-webgpu",
     "test:e2e:browsers": "playwright test --project=firefox --project=webkit",
+    "release:smoke": "node scripts/release-smoke.mjs",
+    "release:report": "node scripts/state-of-the-app.mjs",
     "test:e2e:update": "playwright test --update-snapshots",
     "build:wasm": "npm run codegen && make -C cpp release",
     "build:wasm:debug": "npm run codegen && make -C cpp debug",
@@ -33,6 +40,7 @@
     "test:cpp:werror": "make -C cpp test-werror",
     "test:cpp:asan": "make -C cpp test-asan",
     "test:cpp:simd": "make -C cpp test-simd",
+    "test:cpp:simd:asan": "make -C cpp test-simd-asan",
     "compile-commands": "make -C cpp compile-commands",
     "check:compile-commands": "node scripts/check-compile-commands.mjs",
     "bench:wasm": "node scripts/bench-wasm.mjs"
@@ -54,6 +62,7 @@
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^24.12.0",
+    "@types/pngjs": "^6.0.5",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@types/webxr": "^0.5.24",
@@ -67,11 +76,15 @@
     "globals": "^17.4.0",
     "happy-dom": "^20.14.6",
     "knip": "^6.40.0",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
+    "sharp": "^0.35.5",
     "tailwindcss": "^4.2.1",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.56.1",
     "vite": "^7.0.0",
     "vitest": "^3.2.7",
+    "webgpu": "^0.6.2",
     "wgsl_reflect": "1.6.0"
   },
   "overrides": {

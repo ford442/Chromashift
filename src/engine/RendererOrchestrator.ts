@@ -20,7 +20,11 @@ import {
 } from './gpu/gpuErrors';
 import { configureWebGpuCanvas, type WebGpuCanvasOptions } from './webgpu/canvasConfig';
 import { bootstrapWebGpu, type WebGpuSession } from './webgpu/webgpuSession';
+import type { PresentationTarget } from './webgpu/presentationTarget';
+import { publishDiagnostics } from './diagnostics';
+import { resolvePresentation } from './color/presentation';
 import { createWebGL2Context, watchWebGL2Context } from './webgl/webgl2Context';
+import { isOffscreenCanvas, webGpuContextOf, type RenderCanvas } from './gpu/renderCanvas';
 import type { ChromashiftRenderer, ChromashiftTextureManager, RendererBackend } from './types/RendererContracts';
 
 /** Default slot id for the main viewport canvas. */
@@ -28,10 +32,14 @@ export const PRIMARY_SLOT_ID = 'main';
 
 export interface RendererSlot {
   id: string;
-  canvas: HTMLCanvasElement;
+  /**
+   * The page's canvas, or the `OffscreenCanvas` it transferred to the render
+   * worker; `null` for a slot that presents offscreen (a `primaryTarget`).
+   */
+  canvas: RenderCanvas | null;
   renderer: ChromashiftRenderer;
-  /** Present for WebGPU-backed slots. */
-  webgpuContext?: GPUCanvasContext;
+  /** Present for WebGPU-backed slots: the canvas's context, or the offscreen target. */
+  webgpuContext?: PresentationTarget;
 }
 
 export interface RendererOrchestratorOptions {
@@ -39,6 +47,13 @@ export interface RendererOrchestratorOptions {
   backend?: RendererBackend;
   backendPreference?: RendererBackend;
   onRuntimeError?: (error: GpuRuntimeError) => void;
+  /**
+   * WebGPU canvas options from the first configure on: colour space,
+   * presentation, and the debug `readback` usage (`render/debug.ts`).
+   */
+  canvasOptions?: WebGpuCanvasOptions;
+  /** WebGPU only: the page's display reports HDR (`webgpuSession.ts`). */
+  hdrDisplay?: boolean;
   /**
    * WebGL only: the browser restored a context this orchestrator lost. The
    * orchestrator tore itself down at `webglcontextlost`; bootstrap a new one
@@ -49,21 +64,26 @@ export interface RendererOrchestratorOptions {
 }
 
 export interface BootstrapRendererOrchestratorOptions extends RendererOrchestratorOptions {
-  primaryCanvas: HTMLCanvasElement;
+  /**
+   * The main viewport canvas — the element, or its `OffscreenCanvas` in the
+   * render worker (WebGPU only). Exactly one of `primaryCanvas` and `primaryTarget`.
+   */
+  primaryCanvas?: RenderCanvas;
+  /**
+   * WebGPU only: present the primary slot into this offscreen target instead
+   * of a canvas — `HeadlessSurface` under Node (docs/HEADLESS.md).
+   */
+  primaryTarget?: PresentationTarget;
+  /** The SDR present format with a `primaryTarget`; a canvas uses the preferred one. */
+  primaryFormat?: GPUTextureFormat;
   primarySlotId?: string;
 }
 
 export interface BootstrapRendererOrchestratorResult {
   orchestrator: RendererOrchestrator;
   primarySlot: RendererSlot;
+  /** Always the backend asked for: nothing falls back on its own. */
   backend: RendererBackend;
-  fallbackReason: string | null;
-}
-
-export interface RendererOrchestratorBootstrapResult {
-  orchestrator: RendererOrchestrator;
-  backend: RendererBackend;
-  fallbackReason: string | null;
 }
 
 /** Injectable factories for unit tests (no real WebGPU required). */
@@ -74,13 +94,13 @@ export interface RendererOrchestratorDeps {
   watchWebGL2Context: typeof watchWebGL2Context;
   createWebGPURenderer: (
     device: GPUDevice,
-    context: GPUCanvasContext,
+    context: PresentationTarget,
     format: GPUTextureFormat,
     antialias: boolean,
   ) => ChromashiftRenderer | Promise<ChromashiftRenderer>;
   createSecondaryWebGPURenderer: (
     device: GPUDevice,
-    context: GPUCanvasContext,
+    context: PresentationTarget,
     format: GPUTextureFormat,
     antialias: boolean,
   ) => ChromashiftRenderer;
@@ -127,7 +147,7 @@ const defaultRendererOrchestratorDeps: RendererOrchestratorDeps = {
 export class RendererOrchestrator {
   private readonly slots = new Map<string, RendererSlot>();
   private session: WebGpuSession | null = null;
-  private primaryCanvas: HTMLCanvasElement | null = null;
+  private primaryCanvas: RenderCanvas | null = null;
   private webglContext: WebGL2RenderingContext | null = null;
   private textureManager: ChromashiftTextureManager | null = null;
   private gpuImageAnalysis: GpuImageAnalysis | null = null;
@@ -139,7 +159,6 @@ export class RendererOrchestrator {
    */
   private choreLease: GpuChoreLease | null = null;
   private backend: RendererBackend;
-  private fallbackReason: string | null = null;
   private readonly antialias: boolean;
   private readonly onRuntimeError?: (error: GpuRuntimeError) => void;
   private onContextRestored?: () => void;
@@ -155,6 +174,7 @@ export class RendererOrchestrator {
   private webglContextLost = false;
   private resizePending = false;
   private canvasOptions: WebGpuCanvasOptions = {};
+  private hdrDisplay: boolean | undefined;
   /** The pass-graph source every slot draws, or `null` for the default graph. */
   private passGraphSource: PassGraphSource | null = null;
 
@@ -170,54 +190,33 @@ export class RendererOrchestrator {
     this.deps = deps;
   }
 
+  /**
+   * Boot the shared session and the primary slot on `options.primaryCanvas`
+   * (or `primaryTarget`). The backend is the one asked for — WebGL2 is a
+   * named diagnostic / XR / screenshot backend, never an automatic fallback:
+   * a WebGPU boot that fails throws (see docs/webgl-fallback.md).
+   */
   static async bootstrap(
     options: BootstrapRendererOrchestratorOptions,
-    deps?: RendererOrchestratorDeps,
-  ): Promise<BootstrapRendererOrchestratorResult>;
-  static async bootstrap(
-    primaryCanvas: HTMLCanvasElement,
-    options?: RendererOrchestratorOptions,
-    deps?: RendererOrchestratorDeps,
-  ): Promise<RendererOrchestratorBootstrapResult>;
-  static async bootstrap(
-    primaryCanvasOrOptions: HTMLCanvasElement | BootstrapRendererOrchestratorOptions,
-    optionsOrDeps: RendererOrchestratorOptions | RendererOrchestratorDeps = {},
     deps: RendererOrchestratorDeps = defaultRendererOrchestratorDeps,
-  ): Promise<BootstrapRendererOrchestratorResult | RendererOrchestratorBootstrapResult> {
-    const objectStyle = isBootstrapRendererOrchestratorOptions(primaryCanvasOrOptions);
-    const primaryCanvas = objectStyle ? primaryCanvasOrOptions.primaryCanvas : primaryCanvasOrOptions;
-    const baseOptions = objectStyle
-      ? primaryCanvasOrOptions
-      : isRendererOrchestratorDeps(optionsOrDeps)
-        ? {}
-        : optionsOrDeps;
-    const resolvedDeps = objectStyle
-      ? (isRendererOrchestratorDeps(optionsOrDeps) ? optionsOrDeps : deps)
-      : isRendererOrchestratorDeps(optionsOrDeps)
-        ? optionsOrDeps
-        : deps;
+  ): Promise<BootstrapRendererOrchestratorResult> {
+    const primaryCanvas = options.primaryCanvas ?? null;
+    const primaryTarget = options.primaryTarget ?? null;
+    if ((primaryCanvas === null) === (primaryTarget === null)) {
+      throw new Error('RendererOrchestrator.bootstrap needs exactly one of primaryCanvas and primaryTarget.');
+    }
 
-    const preferredBackend = baseOptions.backend ?? baseOptions.backendPreference ?? resolvedDeps.getRendererPreference();
-    const orchestrator = new RendererOrchestrator(
-      preferredBackend,
-      baseOptions.antialias ?? false,
-      baseOptions.onRuntimeError,
-      resolvedDeps,
-    );
-    orchestrator.onContextRestored = baseOptions.onContextRestored;
+    const backend = options.backend ?? options.backendPreference ?? deps.getRendererPreference();
+    const orchestrator = new RendererOrchestrator(backend, options.antialias ?? false, options.onRuntimeError, deps);
+    orchestrator.onContextRestored = options.onContextRestored;
+    orchestrator.canvasOptions = { ...options.canvasOptions };
+    orchestrator.hdrDisplay = options.hdrDisplay;
+    const primarySlotId = options.primarySlotId ?? PRIMARY_SLOT_ID;
 
-    const primarySlotId = objectStyle && primaryCanvasOrOptions.primarySlotId
-      ? primaryCanvasOrOptions.primarySlotId
-      : PRIMARY_SLOT_ID;
-    // Never populated by automatic recovery — WebGL is opt-in only.
-    const fallbackReason: string | null = null;
-    const actualBackend = preferredBackend;
-
-    // WebGL2 is a named diagnostic / XR / screenshot backend. A failed
-    // WebGPU boot must not slide here: that hid Chrome-vs-Edge device bugs
-    // as visual-parity bugs. The WebGL branch is reachable only when
-    // preference or `backend: 'webgl'` is explicit. See docs/webgl-fallback.md.
-    if (preferredBackend === 'webgl') {
+    if (backend === 'webgl') {
+      if (!primaryCanvas || isOffscreenCanvas(primaryCanvas)) {
+        throw new Error('The WebGL backend presents to a canvas; an offscreen target is WebGPU-only.');
+      }
       try {
         orchestrator.bootstrapWebGL(primaryCanvas);
         orchestrator.createSlot(primarySlotId, primaryCanvas);
@@ -228,7 +227,9 @@ export class RendererOrchestrator {
       }
     } else {
       try {
-        await orchestrator.bootstrapWebGpuSession(primaryCanvas);
+        await orchestrator.bootstrapWebGpuSession(
+          primaryCanvas ? { canvas: primaryCanvas } : { target: primaryTarget!, format: options.primaryFormat },
+        );
         await orchestrator.createPrimaryWebGpuSlot(primarySlotId, primaryCanvas);
       } catch (primaryError) {
         // Release anything the partial WebGPU boot allocated, then rethrow so
@@ -240,34 +241,15 @@ export class RendererOrchestrator {
       }
     }
 
-    orchestrator.fallbackReason = fallbackReason;
     const primarySlot = orchestrator.getSlot(primarySlotId);
     if (!primarySlot) {
       throw new Error(`Primary slot "${primarySlotId}" was not created.`);
     }
-
-    if (objectStyle) {
-      return {
-        orchestrator,
-        primarySlot,
-        backend: actualBackend,
-        fallbackReason,
-      };
-    }
-
-    return {
-      orchestrator,
-      backend: actualBackend,
-      fallbackReason,
-    };
+    return { orchestrator, primarySlot, backend };
   }
 
   getBackend(): RendererBackend {
     return this.backend;
-  }
-
-  getFallbackReason(): string | null {
-    return this.fallbackReason;
   }
 
   sessionRef(): WebGpuSession | null {
@@ -292,8 +274,22 @@ export class RendererOrchestrator {
    */
   setCanvasColorSpace(colorSpace: PredefinedColorSpace): void {
     this.canvasOptions = { ...this.canvasOptions, colorSpace };
+    this.publishPresentation();
     this.session?.setCanvasOptions(this.canvasOptions);
     this.resizeAll();
+  }
+
+  private publishPresentation(): void {
+    const { space } = resolvePresentation({
+      colorSpace: this.canvasOptions.colorSpace === 'display-p3' ? 'display-p3' : 'srgb',
+      presentation: this.canvasOptions.presentation,
+    });
+    publishDiagnostics({
+      presentationColorSpace: space,
+      presentationNote: space === 'display-p3'
+        ? 'Display P3: sRGB→P3 converted in the compositor; canvas tagged display-p3'
+        : null,
+    });
   }
 
   /**
@@ -304,6 +300,7 @@ export class RendererOrchestrator {
    */
   setCanvasPresentation(presentation: CanvasPresentation): void {
     this.canvasOptions = { ...this.canvasOptions, presentation };
+    this.publishPresentation();
     this.session?.setCanvasOptions(this.canvasOptions);
     this.resizeAll();
   }
@@ -326,7 +323,9 @@ export class RendererOrchestrator {
   private applyPassGraph(slot: RendererSlot): void {
     slot.renderer.setPassGraph?.(this.passGraphSource, {
       slot: slot.id,
-      primary: slot.canvas === this.primaryCanvas,
+      primary: slot.canvas === null
+        ? slot.webgpuContext === this.session?.context
+        : slot.canvas === this.primaryCanvas,
     });
   }
 
@@ -366,7 +365,7 @@ export class RendererOrchestrator {
    * Bind a renderer to `canvas`. WebGPU slots share the bootstrapped device;
    * the primary canvas reuses the session context from bootstrap.
    */
-  createSlot(id: string, canvas: HTMLCanvasElement): RendererSlot {
+  createSlot(id: string, canvas: RenderCanvas): RendererSlot {
     if (this.destroyed) {
       throw new Error('RendererOrchestrator has been destroyed.');
     }
@@ -449,12 +448,15 @@ export class RendererOrchestrator {
     this.webglContext = null;
   }
 
-  private async bootstrapWebGpuSession(primaryCanvas: HTMLCanvasElement): Promise<void> {
-    this.primaryCanvas = primaryCanvas;
+  private async bootstrapWebGpuSession(
+    primary: { canvas: RenderCanvas } | { target: PresentationTarget; format?: GPUTextureFormat },
+  ): Promise<void> {
+    this.primaryCanvas = 'canvas' in primary ? primary.canvas : null;
     this.session = await this.deps.bootstrapWebGpu({
-      canvas: primaryCanvas,
+      ...primary,
       antialias: this.antialias,
       canvasOptions: this.canvasOptions,
+      hdrDisplay: this.hdrDisplay,
       onRuntimeError: (error) => {
         // A destroyed orchestrator has been replaced (Retry GPU, a React
         // re-run); its successor reports for the device now.
@@ -531,7 +533,7 @@ export class RendererOrchestrator {
     session.context.unconfigure();
   }
 
-  private resolveWebGpuContext(canvas: HTMLCanvasElement): GPUCanvasContext {
+  private resolveWebGpuContext(canvas: RenderCanvas): PresentationTarget {
     if (!this.session) {
       throw new Error('WebGPU session is not bootstrapped.');
     }
@@ -540,7 +542,7 @@ export class RendererOrchestrator {
       return this.session.context;
     }
 
-    const ctx = canvas.getContext('webgpu');
+    const ctx = webGpuContextOf(canvas);
     if (!ctx) {
       throw new Error('Failed to get WebGPU context from canvas.');
     }
@@ -550,7 +552,8 @@ export class RendererOrchestrator {
     return ctx;
   }
 
-  private async createPrimaryWebGpuSlot(id: string, canvas: HTMLCanvasElement): Promise<RendererSlot> {
+  /** The primary slot, on the session's context — the canvas's, or the offscreen target (`canvas: null`). */
+  private async createPrimaryWebGpuSlot(id: string, canvas: RenderCanvas | null): Promise<RendererSlot> {
     if (!this.session) {
       throw new Error('WebGPU session is not bootstrapped.');
     }
@@ -558,7 +561,7 @@ export class RendererOrchestrator {
       throw new Error(`Renderer slot "${id}" already exists.`);
     }
 
-    const context = this.resolveWebGpuContext(canvas);
+    const context = canvas ? this.resolveWebGpuContext(canvas) : this.session.context;
     const renderer = await this.deps.createWebGPURenderer(
       this.session.device,
       context,
@@ -583,7 +586,7 @@ export class RendererOrchestrator {
     if (!this.destroyed) this.onRuntimeError?.(error);
   }
 
-  private createWebGpuSlot(id: string, canvas: HTMLCanvasElement): RendererSlot {
+  private createWebGpuSlot(id: string, canvas: RenderCanvas): RendererSlot {
     if (!this.session) {
       throw new Error('WebGPU session is not bootstrapped.');
     }
@@ -612,11 +615,11 @@ export class RendererOrchestrator {
     return slot;
   }
 
-  private createWebGLSlot(id: string, canvas: HTMLCanvasElement): RendererSlot {
+  private createWebGLSlot(id: string, canvas: RenderCanvas): RendererSlot {
     if (!this.webglContext || !this.primaryCanvas) {
       throw new Error('WebGL context is not bootstrapped.');
     }
-    if (canvas !== this.primaryCanvas) {
+    if (canvas !== this.primaryCanvas || isOffscreenCanvas(canvas)) {
       throw new Error('WebGL orchestrator supports only the primary canvas slot.');
     }
     if (this.slots.size > 0) {
@@ -629,14 +632,4 @@ export class RendererOrchestrator {
     this.applyPassGraph(slot);
     return slot;
   }
-}
-
-function isBootstrapRendererOrchestratorOptions(
-  value: HTMLCanvasElement | BootstrapRendererOrchestratorOptions,
-): value is BootstrapRendererOrchestratorOptions {
-  return typeof value === 'object' && value !== null && 'primaryCanvas' in value;
-}
-
-function isRendererOrchestratorDeps(value: unknown): value is RendererOrchestratorDeps {
-  return typeof value === 'object' && value !== null && 'bootstrapWebGpu' in value;
 }

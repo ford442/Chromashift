@@ -1,40 +1,39 @@
 import { useCallback, useEffect } from 'react';
 import { Upscaler, type UpscaleModel } from '../engine/upscale/Upscaler';
+import { drawPixelsInto, readImagePixels } from '../engine/upscale/sourcePixels';
 import { MAIN_VIEW_MODES } from '../engine/viewModes';
-import {
-  computeAverageLuminanceStridedWith,
-  computeImageAverageLuminanceWith,
-} from '../engine/WasmEngine';
+import { buildRendererState } from '../engine/buildRendererState';
+import { resolvePresentation } from '../engine/color/presentation';
+import { downloadBlob, encodeStillPng, stillExportSpace } from '../engine/color/stillExport';
+import { computeAverageLuminanceStridedWith } from '../engine/WasmEngine';
 import { addLocalImage, clearLocalLibrary } from '../engine/library/LocalLibrary';
 import type { ImageEntry } from '../engine/library/imageEntry';
-import { applySourceTexture, type ChromashiftRefs, type ChromashiftStore } from './useChromashiftStore';
+import { describeUnsavedFiles } from '../engine/library/fileDrop';
+import { describeImageFailure, describeUpscaleFailure } from '../engine/loadFailure';
+import type { ChromashiftRefs, ChromashiftStore } from './useChromashiftStore';
+import { drawOriginalPreview, previewSizeOf } from './sourcePreview';
+import { activatesOnSpace } from './keyboardTargets';
 
 interface MediaHandlersOptions {
   refs: ChromashiftRefs;
   store: ChromashiftStore;
   clearClassificationMask: () => void;
-  generateClassificationMaskTexture: (
-    image: HTMLImageElement,
-    avgLum: number,
-    sourceTexture?: import('../engine/types/TextureHandle').ChromashiftTextureHandle | null,
-  ) => Promise<number>;
+  analyzeSource: (url: string) => Promise<number>;
 }
 
 export function useMediaHandlers({
   refs,
   store,
   clearClassificationMask,
-  generateClassificationMaskTexture,
+  analyzeSource,
 }: MediaHandlersOptions) {
   const { state, actions, selectSourceIndex, ensureReferenceImage } = store;
   const { media } = state;
   const {
-    textureManagerRef,
-    rendererRef,
+    renderHostRef,
     capturePreviewAfterRender: capturePreviewAfterRenderRef,
     imageListRef,
     currentImageIndexRef,
-    engineModeRef,
     previewOriginalRef,
     ownedObjectUrlsRef,
   } = refs;
@@ -44,15 +43,21 @@ export function useMediaHandlers({
   }, [actions]);
 
   const handleLoadSpecificImage = useCallback(async (url: string, label = 'External Image') => {
-    if (!textureManagerRef.current || !rendererRef.current) return;
+    if (!refs.renderStateRef.current.engine.gpuReady) {
+      // A pick made while the renderer is still starting (or after it stopped)
+      // used to vanish without a word (#270).
+      actions.setSpecificImageError('The renderer is not ready yet. Try again in a moment.');
+      return;
+    }
+    const host = renderHostRef.current;
     actions.setSpecificImageError(null);
     try {
-      const tex = await textureManagerRef.current.loadTexture(url);
-      applySourceTexture(refs, tex);
-      textureManagerRef.current.evictExcept(
-        [url, media.reference?.url].filter((u): u is string => !!u),
-      );
-      rendererRef.current.clearPersistence();
+      const loaded = await host.loadSource({
+        url,
+        keep: [url, media.reference?.url].filter((u): u is string => !!u),
+        preview: previewSizeOf(previewOriginalRef.current),
+      });
+      host.clearPersistence();
       clearClassificationMask();
       capturePreviewAfterRenderRef.current = true;
       const currentEntry = imageListRef.current[currentImageIndexRef.current];
@@ -70,50 +75,31 @@ export function useMediaHandlers({
         }
       }
 
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        if (img.height > 0) actions.setImageAspect(img.width / img.height);
-        void (async () => {
-          let avgLum = 128;
-          try {
-            avgLum = await generateClassificationMaskTexture(img, 128, tex);
-          } catch (e) {
-            console.warn('Could not generate classification mask:', e);
-            clearClassificationMask();
-            try {
-              avgLum = computeImageAverageLuminanceWith(img, engineModeRef.current === 'wasm');
-            } catch (lumError) {
-              console.warn('CORS?', lumError);
-            }
-          }
-          actions.setAvgLuminance(Math.round(avgLum));
-        })();
-        const previewOrig = previewOriginalRef.current;
-        if (previewOrig) {
-          const ctx = previewOrig.getContext('2d');
-          if (ctx) ctx.drawImage(img, 0, 0, previewOrig.width, previewOrig.height);
-        }
-      };
-      img.src = url;
+      if (loaded.height > 0) actions.setImageAspect(loaded.width / loaded.height);
+      drawOriginalPreview(previewOriginalRef.current, loaded.preview);
+      void analyzeSource(url).then(
+        (avgLum) => actions.setAvgLuminance(Math.round(avgLum)),
+        (error: unknown) => {
+          console.warn('Could not analyze the source (CORS?):', error);
+          actions.setAvgLuminance(128);
+        },
+      );
     } catch (e) {
       console.error('Failed to load specific image:', e);
-      actions.setSpecificImageError(`Failed to load: ${url}`);
+      actions.setSpecificImageError(describeImageFailure(e, url, label));
     }
   }, [
     refs,
-    textureManagerRef,
-    rendererRef,
+    renderHostRef,
     capturePreviewAfterRenderRef,
     imageListRef,
     currentImageIndexRef,
-    engineModeRef,
     previewOriginalRef,
     actions,
     media.reference,
     ensureReferenceImage,
     clearClassificationMask,
-    generateClassificationMaskTexture,
+    analyzeSource,
   ]);
 
   const swapSourceAndReference = useCallback(() => {
@@ -163,6 +149,7 @@ export function useMediaHandlers({
   const handleDropFiles = useCallback(async (files: File[]) => {
     if (files.length === 0) return;
     const additions: ImageEntry[] = [];
+    let unsaved = 0;
     for (const file of files) {
       try {
         const { meta, thumbBlob } = await addLocalImage(file);
@@ -171,9 +158,13 @@ export function useMediaHandlers({
         ownedObjectUrlsRef.current.push(url, thumbUrl);
         additions.push({ url, thumbUrl, label: meta.label, localId: meta.id });
       } catch (e) {
+        unsaved += 1;
         console.error('Failed to store dropped image:', file.name, e);
       }
     }
+    // Said, not just logged (#270): a file that cannot be decoded or stored is
+    // not added, and the person who dropped it should know.
+    if (unsaved > 0) actions.setSpecificImageError(describeUnsavedFiles(unsaved, files.length));
     if (additions.length === 0) return;
 
     const nextList = [...imageListRef.current, ...additions];
@@ -219,8 +210,8 @@ export function useUpscalerHandlers(
   const { state, actions } = store;
   const { media, ui } = state;
   const {
-    rendererRef,
-    textureManagerRef,
+    renderHostRef,
+    renderStateRef,
     upscalerRef,
     engineModeRef,
     capturePreviewAfterRender: capturePreviewAfterRenderRef,
@@ -246,7 +237,11 @@ export function useUpscalerHandlers(
   }, []);
 
   const handleUpscaleSource = useCallback(async () => {
-    if (!rendererRef.current || !textureManagerRef.current) return;
+    if (!renderStateRef.current.engine.gpuReady) {
+      // Not a silent no-op: the button looks live while the renderer starts.
+      actions.setUpscaleError('The renderer is not ready yet. Try again in a moment.');
+      return;
+    }
     if (upscalerRef.current?.isBusy()) return;
 
     const activeImage = media.imageList[media.currentIndex];
@@ -256,69 +251,48 @@ export function useUpscalerHandlers(
     upscalerRef.current ??= new Upscaler();
     actions.setUpscaleBusy(true);
     actions.setUpscaleProgress(0);
+    actions.setUpscaleError('');
     actions.setUpscaleInfo('Preparing…');
 
     try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const i = new Image();
-        i.crossOrigin = 'anonymous';
-        i.onload = () => resolve(i);
-        i.onerror = () => reject(new Error('Failed to load image for upscaling'));
-        i.src = url;
-      });
-      const c = document.createElement('canvas');
-      c.width = img.naturalWidth;
-      c.height = img.naturalHeight;
-      const cx = c.getContext('2d');
-      if (!cx) throw new Error('2D context unavailable');
-      cx.drawImage(img, 0, 0);
-      const src = cx.getImageData(0, 0, c.width, c.height);
+      const src = await readImagePixels(url);
 
       const result = await upscalerRef.current.upscale(
         src.data, src.width, src.height, parseUpscaleModel(ui.upscaleModel),
         (p) => { actions.setUpscaleProgress(p.progress); actions.setUpscaleInfo(p.info); },
       );
 
-      const tex = textureManagerRef.current.uploadPixels(
-        `__upscaled__:${url}`, result.pixels, result.width, result.height,
-      );
-      applySourceTexture(refs, tex);
-      rendererRef.current.clearPersistence();
-      clearClassificationMask();
-
+      // Measured before the upload: the pixels are handed to the renderer.
       const stride = Math.max(1, Math.floor(Math.max(result.width, result.height) / 256));
       const avgLum = computeAverageLuminanceStridedWith(
         result.pixels, result.width, result.height, stride,
         engineModeRef.current === 'wasm',
       );
+      const previewOrig = previewOriginalRef.current;
+      if (previewOrig) drawPixelsInto(previewOrig, result.pixels, result.width, result.height);
+
+      const host = renderHostRef.current;
+      const pixels = new Uint8ClampedArray(result.pixels.byteLength);
+      pixels.set(result.pixels);
+      await host.uploadPixels(`__upscaled__:${url}`, pixels, result.width, result.height);
+      host.clearPersistence();
+      clearClassificationMask();
+
       actions.setAvgLuminance(Math.round(avgLum));
       actions.setImageAspect(result.width / result.height);
       capturePreviewAfterRenderRef.current = true;
 
-      const previewOrig = previewOriginalRef.current;
-      if (previewOrig) {
-        const pctx = previewOrig.getContext('2d');
-        if (pctx) {
-          const tmp = document.createElement('canvas');
-          tmp.width = result.width;
-          tmp.height = result.height;
-          const buf = new Uint8ClampedArray(result.pixels.byteLength); buf.set(result.pixels);
-          tmp.getContext('2d')!.putImageData(new ImageData(buf, result.width, result.height), 0, 0);
-          pctx.drawImage(tmp, 0, 0, previewOrig.width, previewOrig.height);
-        }
-      }
-
       actions.setUpscaleInfo(`Done — ${result.width}×${result.height}`);
     } catch (e) {
       console.error('Upscale failed:', e);
-      actions.setUpscaleInfo(`Error: ${e instanceof Error ? e.message : String(e)}`);
+      actions.setUpscaleInfo('');
+      actions.setUpscaleError(describeUpscaleFailure(e));
     } finally {
       actions.setUpscaleBusy(false);
     }
   }, [
-    refs,
-    rendererRef,
-    textureManagerRef,
+    renderHostRef,
+    renderStateRef,
     upscalerRef,
     engineModeRef,
     capturePreviewAfterRenderRef,
@@ -337,46 +311,51 @@ export function useUpscalerHandlers(
     upscalerRef.current ??= new Upscaler();
     actions.setUpscaleBusy(true);
     actions.setUpscaleProgress(0);
+    actions.setUpscaleError('');
     actions.setUpscaleInfo('Capturing canvas…');
 
     try {
-      const canvas = mainCanvasRef.current;
-      const scratch = document.createElement('canvas');
-      scratch.width = canvas.width;
-      scratch.height = canvas.height;
-      const sctx = scratch.getContext('2d');
-      if (!sctx) throw new Error('2D context unavailable');
-      sctx.drawImage(canvas, 0, 0);
-      const src = sctx.getImageData(0, 0, scratch.width, scratch.height);
+      // The frame comes back by readback: the canvas may be drawn by the
+      // render worker, and the page cannot read a transferred canvas.
+      const host = renderHostRef.current;
+      const { width, height } = host.canvasSize(mainCanvasRef.current);
+      // The same space the still export uses (`handleExportStill`): Display P3
+      // when the canvas presents it and the PNG can be tagged so.
+      const snapshot = renderStateRef.current;
+      const requested = resolvePresentation({
+        colorSpace: snapshot.output.displayColorSpace,
+        presentation: snapshot.output.canvasHdr ? 'hdr-extended' : 'sdr',
+      }).space;
+      const space = snapshot.engine.backend === 'webgpu' ? stillExportSpace(requested) : 'srgb';
+      const frame = await host.exportFrame({
+        state: buildRendererState(snapshot, snapshot.layers.angles, { presentationSpace: space }),
+        options: { width, height },
+        liveAngles: true,
+      });
+      if (!frame) throw new Error('The renderer returned no frame.');
+      const src = { data: frame.data, width: frame.width, height: frame.height };
 
       const result = await upscalerRef.current.upscale(
         src.data, src.width, src.height, parseUpscaleModel(ui.upscaleModel),
         (p) => { actions.setUpscaleProgress(p.progress); actions.setUpscaleInfo(p.info); },
       );
 
-      const out = document.createElement('canvas');
-      out.width = result.width;
-      out.height = result.height;
-      const outBuf = new Uint8ClampedArray(result.pixels.byteLength); outBuf.set(result.pixels);
-      out.getContext('2d')!.putImageData(new ImageData(outBuf, result.width, result.height), 0, 0);
-      out.toBlob((blob) => {
-        if (!blob) return;
-        const dlUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = dlUrl;
-        a.download = `chromashift-upscaled-${result.width}x${result.height}.png`;
-        a.click();
-        URL.revokeObjectURL(dlUrl);
-      }, 'image/png');
+      const png = await encodeStillPng(
+        { data: new Uint8ClampedArray(result.pixels), width: result.width, height: result.height },
+        space,
+      );
+      if (!png) throw new Error('The browser could not encode the PNG.');
+      downloadBlob(png.blob, `chromashift-upscaled-${result.width}x${result.height}-${png.colorSpace}.png`);
 
       actions.setUpscaleInfo(`Saved — ${result.width}×${result.height}`);
     } catch (e) {
       console.error('Upscale output failed:', e);
-      actions.setUpscaleInfo(`Error: ${e instanceof Error ? e.message : String(e)}`);
+      actions.setUpscaleInfo('');
+      actions.setUpscaleError(describeUpscaleFailure(e));
     } finally {
       actions.setUpscaleBusy(false);
     }
-  }, [mainCanvasRef, upscalerRef, ui.upscaleModel, actions, parseUpscaleModel]);
+  }, [renderHostRef, renderStateRef, mainCanvasRef, upscalerRef, ui.upscaleModel, actions, parseUpscaleModel]);
 
   return { handleUpscaleSource, handleUpscaleOutput };
 }
@@ -386,24 +365,25 @@ export function useTracerExport(
   store: ChromashiftStore,
 ) {
   const { getState, actions } = store;
-  const { rendererRef, mainCanvasRef } = refs;
+  const { renderHostRef, mainCanvasRef } = refs;
 
   const handleExportTracer = useCallback(async () => {
-    const renderer = rendererRef.current;
+    const host = renderHostRef.current;
     const snapshot = getState();
-    if (!renderer || snapshot.ui.exportingTracer) return;
+    if (!snapshot.engine.gpuReady || snapshot.ui.exportingTracer) return;
     actions.setExportingTracer(true);
     try {
       const mainCanvas = mainCanvasRef.current;
-      const baseWidth = Math.max(1, Math.round(mainCanvas?.width ?? 2048));
-      const baseHeight = Math.max(1, Math.round(mainCanvas?.height ?? 2048));
+      const size = mainCanvas ? host.canvasSize(mainCanvas) : null;
+      const baseWidth = Math.max(1, Math.round(size?.width ?? 2048));
+      const baseHeight = Math.max(1, Math.round(size?.height ?? 2048));
       const longestEdge = Math.max(baseWidth, baseHeight);
       const exportScale = Math.max(1, 3840 / longestEdge);
       const width = Math.max(1, Math.round(baseWidth * exportScale));
       const height = Math.max(1, Math.round(baseHeight * exportScale));
       const { tracers, layers, output } = snapshot;
       const inspect = output.tracerInspect;
-      const result = await renderer.exportTracerView({
+      const result = await host.exportTracer({
         width,
         height,
         tracerAboveOpacity: tracers.aboveIntensity,
@@ -421,21 +401,11 @@ export function useTracerExport(
       });
       if (!result) return;
 
-      const exportCanvas = document.createElement('canvas');
-      exportCanvas.width = result.width;
-      exportCanvas.height = result.height;
-      const exportCtx = exportCanvas.getContext('2d');
-      if (!exportCtx) return;
-      exportCtx.putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
-      exportCanvas.toBlob((blob) => {
-        if (!blob) return;
-        const href = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = href;
-        link.download = `chromashift-tracer-${result.width}x${result.height}.png`;
-        link.click();
-        URL.revokeObjectURL(href);
-      }, 'image/png');
+      // The tracer-inspect pass writes sRGB (it does not run the presentation
+      // matrix), so its still is tagged sRGB whatever the canvas presents.
+      const png = await encodeStillPng(result, 'srgb');
+      if (!png) return;
+      downloadBlob(png.blob, `chromashift-tracer-${result.width}x${result.height}.png`);
     } catch (error) {
       // The button's click handler drops this promise: report here or nowhere.
       console.error('Tracer export failed:', error);
@@ -443,9 +413,48 @@ export function useTracerExport(
     } finally {
       actions.setExportingTracer(false);
     }
-  }, [rendererRef, mainCanvasRef, getState, actions]);
+  }, [renderHostRef, mainCanvasRef, getState, actions]);
 
-  return { handleExportTracer };
+  /**
+   * A PNG of the current composite, encoded for — and tagged with — the
+   * presentation space `color/presentation.ts` resolves. Falls back to an
+   * sRGB render when the UA cannot tag a 2D canvas Display P3, so the file
+   * never claims a space its bytes are not in.
+   */
+  const handleExportStill = useCallback(async () => {
+    const host = renderHostRef.current;
+    const snapshot = getState();
+    if (!snapshot.engine.gpuReady || snapshot.ui.exportingTracer) return;
+    actions.setExportingTracer(true);
+    try {
+      const mainCanvas = mainCanvasRef.current;
+      const size = mainCanvas ? host.canvasSize(mainCanvas) : null;
+      const width = Math.max(1, Math.round(size?.width ?? 2048));
+      const height = Math.max(1, Math.round(size?.height ?? 2048));
+      const requested = resolvePresentation({
+        colorSpace: snapshot.output.displayColorSpace,
+        presentation: snapshot.output.canvasHdr ? 'hdr-extended' : 'sdr',
+      }).space;
+      // WebGL converts only in its on-screen blit; its export readback is sRGB.
+      const space = snapshot.engine.backend === 'webgpu' ? stillExportSpace(requested) : 'srgb';
+      // Drawn at the live angles, which the renderer holds.
+      const state = buildRendererState(snapshot, snapshot.layers.angles, {
+        presentationSpace: space,
+      });
+      const result = await host.exportFrame({ state, options: { width, height }, liveAngles: true });
+      if (!result) return;
+      const png = await encodeStillPng(result, space);
+      if (!png) return;
+      downloadBlob(png.blob, `chromashift-still-${result.width}x${result.height}-${png.colorSpace}.png`);
+    } catch (error) {
+      console.error('Still export failed:', error);
+      alert(error instanceof Error ? error.message : 'Still export failed.');
+    } finally {
+      actions.setExportingTracer(false);
+    }
+  }, [renderHostRef, mainCanvasRef, getState, actions]);
+
+  return { handleExportTracer, handleExportStill };
 }
 
 export function useAppKeyboardShortcuts(
@@ -471,6 +480,8 @@ export function useAppKeyboardShortcuts(
         event.preventDefault();
         selectSourceIndex(Math.min(imageListRef.current.length - 1, currentImageIndexRef.current + 1));
       } else if (event.key === ' ') {
+        // Space on a focused button presses it; it is not the pause shortcut.
+        if (activatesOnSpace(target)) return;
         const { kioskEnabled, kioskUiHidden } = renderStateRef.current.ui;
         if (kioskEnabled && kioskUiHidden) return;
         event.preventDefault();

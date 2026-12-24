@@ -3,6 +3,7 @@
  * overlay shows, the mappings into it, error scopes, device diagnostics, and
  * the page's fatal breaker.
  */
+import { publishDiagnostics } from '../diagnostics';
 import { WebGL2ContextLostError } from '../webgl/webgl2Context';
 
 export type GpuErrorKind = 'bootstrap' | 'device-lost' | 'uncaptured' | 'pipeline';
@@ -21,6 +22,9 @@ export interface GpuRuntimeError {
  */
 let gpuFatal: GpuRuntimeError | null = null;
 
+/** Uncaptured GPU errors this realm has seen, for `window.gpuUncapturedErrors`. */
+let uncapturedErrors = 0;
+
 export function getGpuFatalError(): GpuRuntimeError | null {
   return gpuFatal;
 }
@@ -29,9 +33,19 @@ export function markGpuFatal(error: GpuRuntimeError): void {
   gpuFatal ??= error;
 }
 
-/** Test-only: clear the breaker (`resetGpuDeviceGateForTests` calls this). */
+/** Test-only: clear the breaker and the error count (`resetGpuDeviceGateForTests` calls this). */
 export function resetGpuFatalForTests(): void {
   gpuFatal = null;
+  uncapturedErrors = 0;
+}
+
+/**
+ * Does this error stop rendering? A refused pipeline does not (the session keeps
+ * drawing without that view; the page's `Notices` row shows it); everything else — no adapter,
+ * a lost device or context, a failed boot — leaves nothing to draw with.
+ */
+export function isFatalGpuError(error: GpuRuntimeError | null): error is GpuRuntimeError {
+  return error !== null && error.kind !== 'pipeline';
 }
 
 /** D3D12 queue create OOM and similar — further requestDevice attempts make it worse. */
@@ -52,20 +66,64 @@ export function attachDeviceDiagnostics(
   // Without that, each Retry or React re-run added a listener that a later
   // `device.lost` fired for every orchestrator that ever existed.
   let attached = true;
-  void device.lost.then((info) => {
+  const onLost = (info: GPUDeviceLostInfo) => {
     if (attached) handlers.onLost?.(info);
-  });
-
-  const previous = device.onuncapturederror;
-  device.onuncapturederror = (event: GPUUncapturedErrorEvent) => {
-    handlers.onUncapturedError?.(event.error);
-    previous?.call(device, event);
   };
+  void device.lost.then(onLost);
+  let simulated = simulatedLossListeners.get(device);
+  if (!simulated) {
+    simulated = new Set();
+    simulatedLossListeners.set(device, simulated);
+  }
+  simulated.add(onLost);
+
+  // A listener of its own, not a chain through `onuncapturederror`: the old
+  // chain restored its predecessor on detach, so detaching out of order (the
+  // shared device outlives each bootstrap) dropped a live handler.
+  const onUncaptured = (event: Event) => {
+    if (attached) handlers.onUncapturedError?.((event as GPUUncapturedErrorEvent).error);
+  };
+  // Typed as always present; a test's fake device may have no EventTarget.
+  const events = typeof device.addEventListener === 'function' ? device : null;
+  events?.addEventListener('uncapturederror', onUncaptured);
 
   return () => {
     attached = false;
-    device.onuncapturederror = previous ?? null;
+    simulated.delete(onLost);
+    events?.removeEventListener('uncapturederror', onUncaptured);
   };
+}
+
+/**
+ * Count an uncaptured error (a validation error nothing scoped) in the
+ * breadcrumbs, so a spec can assert there were none. Each one is a command
+ * buffer the device dropped — usually a frame drawn black.
+ */
+export function recordUncapturedGpuError(error: GPUError): void {
+  uncapturedErrors += 1;
+  publishDiagnostics({
+    gpuUncapturedErrors: uncapturedErrors,
+    gpuLastUncapturedError: error.message,
+  });
+}
+
+
+/** `attachDeviceDiagnostics`' `lost` listeners per device, for `simulateDeviceLoss`. */
+const simulatedLossListeners = new WeakMap<GPUDevice, Set<(info: GPUDeviceLostInfo) => void>>();
+
+/**
+ * Lose `device` the way a driver reset looks to the app: it really is
+ * destroyed, and every attached `lost` listener hears an unexplained loss
+ * (`device.destroy()` alone reports `'destroyed'`, which the app treats as its
+ * own doing and ignores). The debug hook behind `__renderDebug.loseDevice()`
+ * (`render/debug.ts`) — it works in the render worker, where a spec cannot
+ * patch `GPUAdapter.prototype` the way it can on the page.
+ */
+export function simulateDeviceLoss(device: GPUDevice, message = 'simulated driver reset'): void {
+  const listeners = [...(simulatedLossListeners.get(device) ?? [])];
+  device.destroy();
+  const info = { reason: 'unknown', message } as GPUDeviceLostInfo;
+  for (const listener of listeners) listener(info);
 }
 
 export async function withErrorScope<T>(

@@ -57,6 +57,11 @@ export interface FrameScheduler {
   cancel(handle: number): void;
 }
 
+/**
+ * The realm's own `requestAnimationFrame`: the window's on a page, and in a
+ * dedicated worker that has one (Chromium, Firefox) the worker's — paced by
+ * the display of the `OffscreenCanvas` it draws, not by the page's thread.
+ */
 const windowFrameScheduler: FrameScheduler = {
   request: (callback) => requestAnimationFrame((now) => callback(now)),
   cancel: (handle) => cancelAnimationFrame(handle),
@@ -96,6 +101,18 @@ export class FrameClock {
 
   get mode(): FrameClockMode {
     return this.offlineDepth > 0 ? 'offline' : 'realtime';
+  }
+
+  /**
+   * The current time in the same base as {@link FrameTick.now}: the synthetic
+   * offline time while stepped, `performance.now()` (the base of
+   * `requestAnimationFrame` and XR frame timestamps) otherwise. For code that
+   * anchors a clock outside a task — the timeline player on a store change —
+   * and must agree with the ticks that follow.
+   */
+  now(): number {
+    if (this.offlineDepth > 0) return this.offlineNow;
+    return typeof performance !== 'undefined' ? performance.now() : 0;
   }
 
   /** Registered tasks, across phases. */

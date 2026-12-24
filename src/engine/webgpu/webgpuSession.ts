@@ -3,6 +3,7 @@ import {
   attachDeviceDiagnostics,
   deviceLostRuntimeError,
   getGpuFatalError,
+  recordUncapturedGpuError,
   type GpuRuntimeError,
 } from '../gpu/gpuErrors';
 import {
@@ -22,18 +23,34 @@ import {
   publishCanvasHdrBreadcrumbs,
   type WebGpuCanvasOptions,
 } from './canvasConfig';
+import type { PresentationTarget } from './presentationTarget';
+import { webGpuContextOf } from '../gpu/renderCanvas';
 
 export interface WebGpuBootstrapOptions extends RendererCanvasOptions {
-  canvas: HTMLCanvasElement;
+  /**
+   * The canvas to present to — the page's, or its `OffscreenCanvas` in the
+   * render worker. Exactly one of `canvas` and `target`.
+   */
+  canvas?: HTMLCanvasElement | OffscreenCanvas;
+  /** An offscreen presentation target in place of a canvas (`HeadlessSurface`). */
+  target?: PresentationTarget;
+  /** The SDR present format; defaults to `navigator.gpu.getPreferredCanvasFormat()`. */
+  format?: GPUTextureFormat;
   powerPreference?: GPUPowerPreference;
   canvasOptions?: WebGpuCanvasOptions;
+  /**
+   * The display reports high dynamic range — the page's `matchMedia`, sent
+   * along because a worker has none. Read here when omitted.
+   */
+  hdrDisplay?: boolean;
   onRuntimeError?: (error: GpuRuntimeError) => void;
 }
 
 export interface WebGpuSession {
   adapter: GPUAdapter;
   device: GPUDevice;
-  context: GPUCanvasContext;
+  /** The primary canvas's context, or the offscreen target bootstrap was given. */
+  context: PresentationTarget;
   format: GPUTextureFormat;
   adapterReport: GpuAdapterReport;
   capabilities: WebGpuCapabilityReport;
@@ -51,7 +68,8 @@ export interface WebGpuSession {
 /**
  * One canvas's WebGPU session on the page's leased device: adapter and device
  * (`adapter.ts`), canvas configuration (`canvasConfig.ts`) and device
- * diagnostics (`gpuErrors.ts`).
+ * diagnostics (`gpuErrors.ts`). An offscreen `target` takes the canvas's
+ * place through the same configure (`presentationTarget.ts`).
  */
 export async function bootstrapWebGpu(options: WebGpuBootstrapOptions): Promise<WebGpuSession> {
   const fatal = getGpuFatalError();
@@ -75,14 +93,14 @@ export async function bootstrapWebGpu(options: WebGpuBootstrapOptions): Promise<
   const device = await requestWebGpuDevice(adapter, requestedOptionalFeatures);
   const capabilities = buildWebGpuCapabilityReport(adapter, device, requestedOptionalFeatures);
   const timestampQueryAvailable = capabilities.timestampQueryAvailable;
-  const context = options.canvas.getContext('webgpu');
+  const context = options.target ?? (options.canvas ? webGpuContextOf(options.canvas) : null);
   if (!context) {
     throw new Error('Failed to get WebGPU context from canvas.');
   }
 
-  const format = navigator.gpu.getPreferredCanvasFormat();
+  const format = options.format ?? navigator.gpu.getPreferredCanvasFormat();
   let canvasOptions: WebGpuCanvasOptions = { ...options.canvasOptions };
-  const canvasHdr = probeCanvasHdr(context, device, format);
+  const canvasHdr = probeCanvasHdr(context, device, format, options.hdrDisplay);
   publishCanvasHdrBreadcrumbs(canvasHdr.available, canvasHdr.reason);
   configureWebGpuCanvas(context, device, format, canvasOptions);
 
@@ -100,6 +118,7 @@ export async function bootstrapWebGpu(options: WebGpuBootstrapOptions): Promise<
       options.onRuntimeError?.(deviceLostRuntimeError(info));
     },
     onUncapturedError: (error) => {
+      recordUncapturedGpuError(error);
       console.error('[Chromashift:GPU] Uncaptured error (rendering continues):', error);
     },
   });

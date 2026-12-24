@@ -54,6 +54,21 @@ function PerfHudTelemetry({ frameRate, rendererBackend }: { frameRate: number; r
             <span className="text-right tabular-nums" data-testid="perf-hud-motion-flow-ms">
               {formatPassMs(gpuPasses?.motionFlowMs)} ms
             </span>
+            {/* The particle chain (`?graph=particles`): its three passes sit
+                between the layers and the accumulators, and read 0 in a graph
+                without one. */}
+            <span>Emit</span>
+            <span className="text-right tabular-nums" data-testid="perf-hud-emit-ms">
+              {formatPassMs(gpuPasses?.particleEmitMs)} ms
+            </span>
+            <span>Advect</span>
+            <span className="text-right tabular-nums" data-testid="perf-hud-advect-ms">
+              {formatPassMs(gpuPasses?.particleAdvectMs)} ms
+            </span>
+            <span>Splat</span>
+            <span className="text-right tabular-nums" data-testid="perf-hud-splat-ms">
+              {formatPassMs(gpuPasses?.particleSplatMs)} ms
+            </span>
             <span>Persistence</span>
             <span className="text-right tabular-nums">{formatPassMs(gpuPasses?.persistenceMs)} ms</span>
             <span>Compositor</span>
@@ -122,6 +137,25 @@ function CanvasHdrNote() {
   );
 }
 
+/**
+ * Where the renderer runs (#253): the render worker or this thread, and why —
+ * chosen once per page before the first boot (`engine/render/transport.ts`)
+ * and published as breadcrumbs. Like the HDR note, the render-timing store is
+ * only the re-render tick that picks the choice up.
+ */
+function RenderTransportReadout() {
+  useRenderCpuTiming();
+  const transport = readDiagnostic('renderTransport');
+  if (!transport) return null;
+  const reason = readDiagnostic('renderTransportReason');
+  return (
+    <div className="text-[10px] font-mono text-emerald-200/80" data-testid="render-transport">
+      Render thread: {transport === 'worker' ? 'worker (OffscreenCanvas)' : 'main'}
+      {reason && <div className="text-[9px] leading-tight text-emerald-300/60">{reason}</div>}
+    </div>
+  );
+}
+
 export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   diagnosticsMode,
   diagnosticsOpacity,
@@ -148,6 +182,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   onApplyPerformanceDegrade,
   onFreezeInspect,
   onExportTracer,
+  onExportStill,
   onTracerInspectHeatmapToggle,
   onTracerInspectZoomChange,
   onTracerInspectExposureChange,
@@ -158,7 +193,11 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   useRenderCount('DiagnosticsPanel');
   return (
     <div className="space-y-3">
+      <RenderTransportReadout />
       {rendererBackend === 'webgpu' && <CanvasHdrNote />}
+      {readDiagnostic('presentationNote') && (
+        <p className="text-[10px] text-zinc-400">{readDiagnostic('presentationNote')}</p>
+      )}
       <div className="panel-3d space-y-2">
         <div className="grid grid-cols-2 gap-1">
           <button
@@ -281,6 +320,15 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
             title="Export the current tracer inspection view as a PNG at the main canvas resolution"
           >
             {exportingTracer ? 'Exporting…' : 'Export Tracer'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void onExportStill()}
+            disabled={exportingTracer}
+            className="text-[10px] px-2 py-1 rounded bg-zinc-800 border border-amber-500/30 hover:bg-zinc-700 text-amber-200 disabled:opacity-50"
+            title="Export the current composite as a PNG, tagged with the presentation colour space actually applied (sRGB or Display P3)"
+          >
+            {exportingTracer ? 'Exporting…' : 'Export Still'}
           </button>
         </div>
         <div className="grid grid-cols-2 gap-1">

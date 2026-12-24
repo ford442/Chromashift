@@ -1,5 +1,6 @@
 import { PassGraphError } from './errors';
 import type { GraphBackend, GraphNode, NodeKind } from './types';
+import { bufferEdgeNeeds } from './validate';
 
 /**
  * What each backend can emit.
@@ -23,14 +24,20 @@ const SUPPORTED: Record<GraphBackend, ReadonlySet<NodeKind>> = {
     'blur',
     'history',
     'displace',
+    'emit',
+    'advect',
+    'splat',
     'output',
   ]),
-  // Every kind, now that each has a GLSL template and the WebGL executor runs
+  // Every kind but the buffer chain, now that each has a GLSL template and the WebGL executor runs
   // them (`templates/glsl.ts`, `exec/WebGLGraphExecutor.ts`). A kind added
   // without its GLSL emitter stays off this list, and a graph reaching it is
   // an `unsupported-node` refusal naming it. `motion` is fused into `decay`,
-  // whose GLSL template has the motion variant. What the backend still
-  // refuses by name is a *param*, not a kind: an `hdr-extended` output.
+  // whose GLSL template has the motion variant. WebGL2 has no compute stage
+  // and no storage buffers, so `emit` and `advect` are refused by name, and
+  // `splat` with them (it draws what they wrote); transform-feedback
+  // emulation is out of scope. The renderer then draws the default graph.
+  // The other refusal is a *param*, not a kind: an `hdr-extended` output.
   webgl: new Set<NodeKind>([
     'source',
     'band-layer',
@@ -49,6 +56,26 @@ const SUPPORTED: Record<GraphBackend, ReadonlySet<NodeKind>> = {
 
 export function backendSupports(backend: GraphBackend, kind: NodeKind): boolean {
   return SUPPORTED[backend].has(kind);
+}
+
+/**
+ * A refusal for one node whose *kind* the backend supports but whose params
+ * it cannot run, or `null`. Today that is one shape: a `loop` history on
+ * WebGL. Its executor runs a trail's ring and taps, but has no previous-slot
+ * binding for a loop's readers or the mixing write. Refused by name so the
+ * session keeps the default graph — the hand-written persistence pass is not
+ * a loop and must not stand in for one.
+ */
+export function backendNodeRefusal(backend: GraphBackend, node: GraphNode): PassGraphError | null {
+  if (backend === 'webgl' && node.kind === 'history' && node.params.loop === true) {
+    return new PassGraphError(
+      'unsupported-node',
+      `The webgl backend cannot close a feedback loop: node '${node.id}' is a 'history' with loop. `
+      + 'Previous-slot reads run on WebGPU only.',
+      node.id,
+    );
+  }
+  return null;
 }
 
 export function supportedNodeKinds(backend: GraphBackend): NodeKind[] {
@@ -99,6 +126,13 @@ const WEBGPU_NEEDS: Record<NodeKind, readonly DeviceCapability[]> = {
   blur: [],
   history: [],
   displace: [],
+  // Storage buffers in a compute stage, and vertex buffers in a render one:
+  // compatibility mode's baseline. A render node binding a buffer as
+  // fragment storage would need `fragment-storage` — that is an *edge's*
+  // need, checked per graph (`bufferEdgeNeeds` in validate.ts).
+  emit: [],
+  advect: [],
+  splat: [],
   output: [],
 };
 
@@ -135,8 +169,9 @@ export function webGpuDeviceCapabilities(device: {
 }
 
 /**
- * The capabilities `graph`'s WebGPU passes need: each node kind's, plus
- * `hdr-canvas` for an `hdr-extended` output.
+ * The capabilities `graph`'s WebGPU passes need: each node kind's,
+ * `hdr-canvas` for an `hdr-extended` output, and `fragment-storage` for a
+ * buffer edge into a render node that binds it as storage.
  */
 export function graphCapabilityNeeds(graph: { nodes: readonly GraphNode[] }): DeviceCapability[] {
   const needs = new Set<DeviceCapability>();
@@ -144,6 +179,7 @@ export function graphCapabilityNeeds(graph: { nodes: readonly GraphNode[] }): De
     for (const need of WEBGPU_NEEDS[node.kind]) needs.add(need);
     if (node.kind === 'output' && node.params.presentation === 'hdr-extended') needs.add('hdr-canvas');
   }
+  for (const { need } of bufferEdgeNeeds(graph)) needs.add(need);
   return [...needs];
 }
 
@@ -163,4 +199,57 @@ export function missingCapabilityError(
     `This ${capabilities.featureLevel} device does not grant ${missing.map((need) => `'${need}'`).join(', ')}, `
     + 'which the graph needs.',
   );
+}
+
+/**
+ * Where the renderer may run (#253) — a platform capability, beside the
+ * device bits above: they say what a device can draw, this says which thread
+ * may hold it.
+ *
+ * - `render-worker`: the page can hand its canvas to a module worker
+ *   (`OffscreenCanvas`, `transferControlToOffscreen`) and that worker can
+ *   draw it with WebGPU (`navigator.gpu` there, a `webgpu` context on an
+ *   `OffscreenCanvas`, an adapter). Withheld, the renderer runs on the page's
+ *   thread exactly as before. Every half is tested, none assumed: Safari's
+ *   answer comes from Safari.
+ */
+export type PlatformCapability = 'render-worker';
+
+/** The page globals the page half of `render-worker` needs. */
+export interface RenderWorkerPageScope {
+  OffscreenCanvas?: unknown;
+  Worker?: unknown;
+  HTMLCanvasElement?: { prototype: object };
+  navigator?: { gpu?: unknown };
+}
+
+/** The page half of `render-worker`: `null` when it holds, else why not. */
+export function renderWorkerPageSupport(scope: RenderWorkerPageScope): string | null {
+  if (typeof scope.Worker !== 'function') return 'this page has no Worker';
+  if (typeof scope.OffscreenCanvas !== 'function') return 'this browser has no OffscreenCanvas';
+  if (!scope.HTMLCanvasElement || !('transferControlToOffscreen' in scope.HTMLCanvasElement.prototype)) {
+    return 'canvas.transferControlToOffscreen is unavailable';
+  }
+  if (!scope.navigator?.gpu) return 'navigator.gpu is unavailable on the page';
+  return null;
+}
+
+/** What the render worker found in its own scope (`render.worker.ts`'s `probe`). */
+export interface RenderWorkerScopeReport {
+  /** `navigator.gpu` exists in the worker. */
+  gpu: boolean;
+  /** `new OffscreenCanvas(1, 1).getContext('webgpu')` returned a context. */
+  offscreenContext: boolean;
+  /** An adapter answered there (the page's device gate in the worker's realm). */
+  adapter: boolean;
+  /** The worker's frame source: its own `requestAnimationFrame`, or the timeout pacer. */
+  scheduler: 'raf' | 'timeout';
+}
+
+/** The worker half of `render-worker`: `null` when it holds, else why not. */
+export function renderWorkerScopeSupport(report: RenderWorkerScopeReport): string | null {
+  if (!report.gpu) return 'navigator.gpu is unavailable in a worker';
+  if (!report.offscreenContext) return "an OffscreenCanvas in a worker has no 'webgpu' context";
+  if (!report.adapter) return 'no WebGPU adapter answered in a worker';
+  return null;
 }

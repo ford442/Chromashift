@@ -34,7 +34,7 @@ describe('WebGLGraphExecutor', () => {
     source = fake.gl.createTexture() as unknown as FakeTexture;
     inputs = {
       source: { texture: source as unknown as WebGLTexture, width: 640, height: 480 },
-      profileLut: fake.gl.createTexture()!,
+      profileLut: fake.gl.createTexture(),
       motionField: null,
     };
   });
@@ -147,7 +147,22 @@ describe('WebGLGraphExecutor', () => {
     expect(executor.encodedPasses()).toContain(TRAILS3_ECHO_ID);
   });
 
-  it.each(GRAPH_PRESETS)('draws ?graph=%s with every pass its plan encodes', (name) => {
+  // Every preset but the compute chain and the closed loop, which the WebGL
+  // backend refuses by name.
+  const WEBGL_PRESETS = GRAPH_PRESETS.filter((name) => name !== 'particles' && name !== 'recurse');
+
+  it('refuses ?graph=particles at compile time, naming the compute node', () => {
+    expect(() => compileGraph(buildGraphPreset('particles'), 'webgl'))
+      .toThrow(/no compute stage: node kind 'emit' \(node 'particles-emit'\)/);
+  });
+
+  it('refuses ?graph=recurse at compile time, naming the loop history', () => {
+    expect(() => compileGraph(buildGraphPreset('recurse'), 'webgl')).toThrow(
+      expect.objectContaining({ code: 'unsupported-node', nodeId: 'recurse-loop' }),
+    );
+  });
+
+  it.each(WEBGL_PRESETS)('draws ?graph=%s with every pass its plan encodes', (name) => {
     const compiled = adopt(buildGraphPreset(name));
     executor.encode(inputs, params());
     const plan = buildEncodePlan(compiled);
@@ -158,7 +173,7 @@ describe('WebGLGraphExecutor', () => {
 
   it('draws the temporal term with the field bound after the previous frame', () => {
     adopt(withMotionTerm(buildDefaultGraph()));
-    const field = fake.gl.createTexture()!;
+    const field = fake.gl.createTexture();
     executor.encode({ ...inputs, motionField: field }, params({ ...STATE, motionMode: 1 }));
     const accumulators = fake.draws.filter((draw) => draw.fragment.includes('u_previous'));
     expect(accumulators).toHaveLength(2);
@@ -209,7 +224,7 @@ describe('WebGLGraphExecutor', () => {
     executor.encode(inputs, params());
     const tracers = executor.outputTargets()!.tracers;
     fake.draws.length = 0;
-    const target = { texture: fake.gl.createTexture()!, framebuffer: fake.gl.createFramebuffer()!, width: 64, height: 64 };
+    const target = { texture: fake.gl.createTexture(), framebuffer: fake.gl.createFramebuffer(), width: 64, height: 64 };
     expect(executor.composite(inputs, { ...STATE, mainViewMode: 6 }, {
       target,
       viewport: { x: 0, y: 0, width: 64, height: 64 },

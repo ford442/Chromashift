@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { FrameTick } from '../engine/frame/FrameClock';
-import { computeVideoAverageLuminance, LiveSourceManager, type LiveSourceKind } from '../engine/live/LiveSource';
+import { LiveSourceManager, type LiveSourceKind } from '../engine/live/LiveSource';
 import { publishLiveSourceBreadcrumbs } from '../engine/live/liveSourceBreadcrumbs';
-import { LIVE_SOURCE_CACHE_KEY } from '../engine/live/liveSourceTexture';
+import { describeLiveSourceError } from '../engine/live/liveSourceErrors';
 import { createChromashiftCpuHost } from '../engine/compute/chores/chromashiftHost';
 import {
   publishMotionFieldBreadcrumbs,
@@ -11,10 +11,9 @@ import {
   publishMotionFieldHasFlow,
 } from '../engine/compute/chores';
 import { LiveMotionSampler } from '../engine/live/liveMotionField';
-import { applySourceTexture, type ChromashiftRefs, type ChromashiftStore } from './useChromashiftStore';
+import type { ChromashiftRefs, ChromashiftStore } from './useChromashiftStore';
 
 /** How often to resample average luminance from the live frame (ms). */
-const ANALYSIS_INTERVAL_MS = 1000;
 
 /**
  * How often the WebGL backend resamples the motion field (ms).
@@ -38,24 +37,17 @@ export interface LiveSourceHandlers {
  * Owns a `LiveSourceManager` and wires it to `media.liveSource` state plus a
  * per-frame upload task in the frame clock's `sources` phase — registered only
  * while a source is active, and independent of the render loop's tasks.
- * Texture upload is throttled to the display's refresh rate; luminance
- * analysis is throttled further to `ANALYSIS_INTERVAL_MS`.
+ * Texture upload is throttled to the display's refresh rate. The renderer
+ * measures the frames' luminance itself, once a second, and reports it as
+ * telemetry (`useLiveLuminance`) rather than through the store, which
+ * re-rendered the whole tree every second.
  */
 export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): LiveSourceHandlers {
   const { state, actions } = store;
   const {
-    liveSourceManagerRef, textureManagerRef, rendererRef, engineModeRef, renderStateRef, frameClockRef,
+    liveSourceManagerRef, renderHostRef, engineModeRef, renderStateRef, frameClockRef,
   } = refs;
   const liveSource = state.media.liveSource;
-
-  // `refs` (the composed bundle) gets a new object identity every App render
-  // even though its individual ref objects are stable — mirror it into a
-  // stable ref so the tick effect below doesn't need `refs` itself in its
-  // dependency array (which would restart the rAF loop on every render, as
-  // `useAnimationLoop`/`useReactiveInput` avoid by depending on individual
-  // refs instead of the whole bundle).
-  const refsRef = useRef(refs);
-  refsRef.current = refs;
 
   const ensureManager = useCallback((): LiveSourceManager => {
     liveSourceManagerRef.current ??= new LiveSourceManager(() => {
@@ -65,7 +57,7 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
   }, [liveSourceManagerRef, actions]);
 
   const activate = useCallback((kind: LiveSourceKind, label: string) => {
-    rendererRef.current?.clearPersistence();
+    renderHostRef.current.clearPersistence();
     const size = liveSourceManagerRef.current?.frameSize;
     actions.setLiveSource({
       active: true,
@@ -75,13 +67,13 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       width: size?.width ?? 0,
       height: size?.height ?? 0,
     });
-  }, [actions, liveSourceManagerRef, rendererRef]);
+  }, [actions, liveSourceManagerRef, renderHostRef]);
 
-  const fail = useCallback((e: unknown, fallback: string) => {
+  const fail = useCallback((e: unknown, kind: LiveSourceKind) => {
     actions.setLiveSource({
       active: false,
       kind: null,
-      error: e instanceof Error ? e.message : fallback,
+      error: describeLiveSourceError(e, kind),
     });
   }, [actions]);
 
@@ -90,7 +82,7 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       const { label } = await ensureManager().startCamera();
       activate('camera', label);
     } catch (e) {
-      fail(e, 'Camera permission denied');
+      fail(e, 'camera');
     }
   }, [ensureManager, activate, fail]);
 
@@ -99,7 +91,7 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       const { label } = await ensureManager().startScreenShare();
       activate('screen', label);
     } catch (e) {
-      fail(e, 'Screen share cancelled');
+      fail(e, 'screen');
     }
   }, [ensureManager, activate, fail]);
 
@@ -108,29 +100,29 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       const { label } = await ensureManager().loadVideoFile(file);
       activate('video-file', label);
     } catch (e) {
-      fail(e, 'Failed to load video file');
+      fail(e, 'video-file');
     }
   }, [ensureManager, activate, fail]);
 
   const handleStopLiveSource = useCallback(() => {
     liveSourceManagerRef.current?.stop();
-    textureManagerRef.current?.releaseVideoTexture(LIVE_SOURCE_CACHE_KEY);
+    renderHostRef.current.releaseVideo();
     actions.setLiveSource({ active: false, kind: null, label: null, width: 0, height: 0, error: null });
-  }, [liveSourceManagerRef, textureManagerRef, actions]);
+  }, [liveSourceManagerRef, renderHostRef, actions]);
 
   // Tear down capture on unmount (route change, HMR, etc).
   useEffect(() => () => {
     liveSourceManagerRef.current?.stop();
   }, [liveSourceManagerRef]);
 
-  // Per-frame texture upload + throttled luminance analysis while active.
-  const lastAnalysisRef = useRef(0);
+  // Per-frame texture upload while active.
   const frameCountRef = useRef(0);
   const lastFpsSyncRef = useRef(0);
   // WebGL has no compute lane, so the motion field is sampled here from the
   // video element and handed to the renderer. On WebGPU the renderer runs the
   // `motion-field` chore's GPU lane itself, and this sampler is constructed
-  // only when that lane declines (`?no_gpu_compute`) — `wantsCpuMotionField`.
+  // only when that lane declines (`?no_gpu_compute`) — the renderer says so
+  // in its `motion-demand` event (`host.motionDemand`).
   const motionSamplerRef = useRef<LiveMotionSampler | null>(null);
   const lastMotionAtRef = useRef(0);
   useEffect(() => {
@@ -140,7 +132,6 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
     }
 
     const clock = frameClockRef.current;
-    lastAnalysisRef.current = 0;
     frameCountRef.current = 0;
     lastFpsSyncRef.current = performance.now();
     // Publish immediately so `window.liveSourceActive` flips the instant
@@ -153,27 +144,26 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
      * persistence pass keeps running the pre-motion program.
      */
     const sampleMotion = (now: number, element: HTMLVideoElement) => {
-      const renderer = rendererRef.current;
-      if (!renderer?.setMotionField) return;
-
+      const host = renderHostRef.current;
+      const demand = host.motionDemand;
       const { tracers } = renderStateRef.current;
-      if (renderer.wantsCpuMotionField && !renderer.wantsCpuMotionField()) {
+      if (!demand.wantsCpu) {
         // The renderer's GPU lane is serving the field (and its breadcrumbs).
         if (motionSamplerRef.current) {
           motionSamplerRef.current.destroy();
           motionSamplerRef.current = null;
-          renderer.setMotionField(null);
+          host.setMotionField(null);
         }
         return;
       }
       // A graph that steers by the field (`?graph=smear`'s `displace`) wants it
       // — and its flow — whatever the motion mode.
-      const graphUse = renderer.cpuMotionFieldUse?.() ?? { reads: false, needsFlow: false };
+      const graphUse = demand.use;
       if (tracers.motionMode === 'off' && !graphUse.reads) {
         if (motionSamplerRef.current) {
           motionSamplerRef.current.destroy();
           motionSamplerRef.current = null;
-          renderer.setMotionField?.(null);
+          host.setMotionField(null);
           publishMotionFieldBreadcrumbs(null, 'motionMode is off');
           publishMotionFieldEnergy(0);
           publishMotionFieldHasFlow(false);
@@ -193,30 +183,21 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       const wantFlow = tracers.motionMode === 'direction' || graphUse.needsFlow;
       void motionSamplerRef.current.sample(element, tracers.motionThreshold, wantFlow)
         .then((output) => {
-          renderer.setMotionField?.(output);
+          host.setMotionField(output);
         });
     };
 
     // sources: upload this frame's video before `modulate` / `render` read it.
     const upload = ({ now }: FrameTick) => {
       const manager = liveSourceManagerRef.current;
-      const textureManager = textureManagerRef.current;
-      if (manager?.active && textureManager) {
-        const handle = textureManager.updateVideoTexture(LIVE_SOURCE_CACHE_KEY, manager.element);
-        if (handle) {
-          applySourceTexture(refsRef.current, handle);
+      if (manager?.active) {
+        if (renderHostRef.current.uploadVideo(manager.element, engineModeRef.current === 'wasm')) {
           frameCountRef.current += 1;
 
           const size = manager.frameSize;
           const current = renderStateRef.current.media.liveSource;
           if (size && (current.width !== size.width || current.height !== size.height)) {
             actions.setLiveSource({ width: size.width, height: size.height });
-          }
-
-          if (now - lastAnalysisRef.current >= ANALYSIS_INTERVAL_MS) {
-            lastAnalysisRef.current = now;
-            const avgLum = computeVideoAverageLuminance(manager.element, engineModeRef.current === 'wasm');
-            actions.setAvgLuminance(Math.round(avgLum));
           }
 
           sampleMotion(now, manager.element);
@@ -243,8 +224,8 @@ export function useLiveSource(refs: ChromashiftRefs, store: ChromashiftStore): L
       publishMotionFieldFlow(null);
     };
   }, [
-    liveSource.active, actions, liveSourceManagerRef, textureManagerRef,
-    engineModeRef, renderStateRef, rendererRef, frameClockRef,
+    liveSource.active, actions, liveSourceManagerRef, renderHostRef,
+    engineModeRef, renderStateRef, frameClockRef,
   ]);
 
   return { handleStartCamera, handleStartScreenShare, handleLoadVideoFile, handleStopLiveSource };

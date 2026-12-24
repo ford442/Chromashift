@@ -24,6 +24,7 @@ import {
 import {
   emitBlurWgsl,
   emitDisplaceWgsl,
+  emitHistoryLoopWgsl,
   emitHistoryTapsWgsl,
   emitHistoryWriteWgsl,
   emitWarpWgsl,
@@ -310,7 +311,12 @@ describe('backend capabilities', () => {
     for (const backend of ['webgpu', 'webgl'] as const) {
       expect(supportedNodeKinds(backend)).toEqual(expect.arrayContaining([...kinds]));
     }
-    expect(new Set(supportedNodeKinds('webgl'))).toEqual(new Set(supportedNodeKinds('webgpu')));
+    // Every kind but the buffer chain: WebGL2 has no compute stage.
+    const chain = new Set(['emit', 'advect', 'splat']);
+    expect(new Set(supportedNodeKinds('webgl'))).toEqual(
+      new Set(supportedNodeKinds('webgpu').filter((kind) => !chain.has(kind))),
+    );
+    for (const kind of chain) expect(supportedNodeKinds('webgpu')).toContain(kind);
   });
 
   it('emits GLSL for every pass a WebGL graph draws', () => {
@@ -425,6 +431,7 @@ describe('emitted sampling passes stay in uniform control flow', () => {
     ['blur', emitBlurWgsl(3)],
     ['history write', emitHistoryWriteWgsl()],
     ['history taps', emitHistoryTapsWgsl(8)],
+    ['history loop write', emitHistoryLoopWgsl()],
     ['displace (motion)', emitDisplaceWgsl('motion')],
     ['displace (color)', emitDisplaceWgsl('color')],
   ];

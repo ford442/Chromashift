@@ -1,5 +1,5 @@
 import type { FrameClock } from '../frame/FrameClock';
-import type { ChromashiftRenderer, ExportPassMode } from '../types/RendererContracts';
+import type { ExportRenderer, ExportPassMode } from '../types/RendererContracts';
 import type { ChromashiftState } from '../../state/types';
 import { exportVideoMediaRecorder } from './exportVideoMediaRecorder';
 import { probeVideoExportCapabilities, type VideoExportContainer, type VideoExportQuality } from './videoCodecs';
@@ -13,6 +13,11 @@ export interface VideoExportRequest {
   filename: string;
   /** When true, frame 0 uses `layers.angles` from state instead of live animation angles. */
   usePresetAngles: boolean;
+  /**
+   * Where frame 0 sits on the session's timeline, in ms (default 0). Ignored
+   * without a timeline. Each later frame is `1000 / fps` further on.
+   */
+  timelineStartMs?: number;
   container: VideoExportContainer;
   quality: VideoExportQuality;
   signal?: AbortSignal;
@@ -41,7 +46,7 @@ export interface VideoExportResult {
  * otherwise falls back to MediaRecorder + manual `requestFrame()`.
  */
 export async function exportVideo(
-  renderer: ChromashiftRenderer,
+  renderer: ExportRenderer,
   state: ChromashiftState,
   liveAngles: number[],
   baseWidth: number,

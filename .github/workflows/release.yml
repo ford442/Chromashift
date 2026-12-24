@@ -1,0 +1,136 @@
+name: Release
+
+# Builds a tagged commit exactly once. The artifact and its SHA-256 manifest go on
+# the GitHub release; the Deploy workflow ships those bytes and never rebuilds.
+# See docs/RELEASE.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build and attach, e.g. v1.0.0-rc.1"
+        required: true
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Clean build and publish artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      # package.json carries the final version; RCs of it are v<version>-rc.N.
+      - name: Check the tag matches package.json
+        run: |
+          want="v$(node -p 'require("./package.json").version')"
+          case "$TAG" in
+            "$want"|"$want"-rc.[0-9]*) ;;
+            *) echo "::error::tag $TAG does not match package.json ($want or $want-rc.N)"; exit 1 ;;
+          esac
+
+      # A final tag (vX.Y.Z) on a commit that already has a verified RC ships the
+      # RC's artifact, byte for byte: what was verified is what is released.
+      - name: Find an RC artifact for this commit
+        id: rc
+        run: |
+          sha="$(git rev-parse HEAD)"
+          rc=""
+          case "$TAG" in
+            *-*) ;;
+            *)
+              git fetch --tags --force --quiet
+              for t in $(git tag --points-at "$sha" --sort=-v:refname "$TAG-rc.*"); do
+                if gh release view "$t" --json assets -q '.assets[].name' | grep -qx SHA256SUMS; then rc="$t"; break; fi
+              done ;;
+          esac
+          echo "tag=$rc" >> "$GITHUB_OUTPUT"
+          [ -n "$rc" ] && echo "Promoting the artifact of $rc" || echo "No RC artifact for $sha; building"
+
+      - name: Promote the RC artifact
+        if: steps.rc.outputs.tag != ''
+        env:
+          RC: ${{ steps.rc.outputs.tag }}
+        run: |
+          mkdir -p out
+          gh release download "$RC" --dir out
+          (cd out && grep " chromashift-$RC.tar.gz\$" SHA256SUMS | sha256sum -c -)
+          tar -xzf "out/chromashift-$RC.tar.gz"
+          grep "  dist/" out/SHA256SUMS | sha256sum -c --quiet -
+          echo "Artifact of $RC (same bytes) re-attached to $TAG." > out/PROMOTED_FROM.txt
+
+      # Gate (a): from a clean checkout, no cache, exit 0.
+      - name: Fresh production build
+        if: steps.rc.outputs.tag == ''
+        run: |
+          # builtAt in version.json is the commit time, so a rebuild of the
+          # same commit is byte-identical.
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          set -o pipefail
+          start=$(date +%s)
+          rm -rf node_modules dist
+          npm ci 2>&1 | tee "$RUNNER_TEMP/build.log"
+          npm run build 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+          echo "Build took $(( $(date +%s) - start ))s" | tee -a "$RUNNER_TEMP/build.log"
+
+      - name: Check the build stamp
+        run: |
+          set -e
+          cat dist/version.json
+          sha="$(git rev-parse HEAD)"
+          node -e '
+            const v = JSON.parse(require("fs").readFileSync("dist/version.json", "utf8"));
+            if (v.sha !== process.argv[1]) { console.error(`stamp ${v.sha} != ${process.argv[1]}`); process.exit(1); }
+            if (v.dirty !== false) { console.error("build is dirty"); process.exit(1); }
+          ' "$sha"
+
+      # SHA256SUMS lists every file as dist/<path>, then the tarball, so
+      # `sha256sum -c SHA256SUMS` beside an unpacked tarball checks both.
+      - name: Package artifact and manifest
+        if: steps.rc.outputs.tag == ''
+        run: |
+          name="chromashift-$TAG.tar.gz"
+          mkdir -p out
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
+            -cf - dist | gzip -n > "out/$name"
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > out/SHA256SUMS
+          (cd out && sha256sum "$name") >> out/SHA256SUMS
+          cp "$RUNNER_TEMP/build.log" out/build.log
+          {
+            echo "| file | bytes | gzip bytes |"
+            echo "|---|---:|---:|"
+            find dist -type f | sort | while read -r f; do
+              echo "| ${f#dist/} | $(stat -c %s "$f") | $(gzip -9nc "$f" | wc -c) |"
+            done
+          } > out/sizes.md
+          cat out/SHA256SUMS
+
+      - name: Create or update the GitHub release
+        run: |
+          base="${TAG%%-*}"
+          notes="docs/release-notes/$base.md"
+          [ -f "$notes" ] || { echo "::error::missing $notes"; exit 1; }
+          pre=""
+          case "$TAG" in *-*) pre="--prerelease" ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" out/* --verify-tag --title "Chromashift $TAG" --notes-file "$notes" $pre
+          fi

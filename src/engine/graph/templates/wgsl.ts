@@ -1,4 +1,5 @@
 import { DECAY_WGSL } from '../../shaders/decayLiterals';
+import { PRESENT_MATRIX_FIELDS, type PresentMatrixField } from '../../color/presentation';
 import { MOTION_FLOW_MIN_SPEED } from '../../compute/chores/motionKernel';
 import { DARK_RGB_MAX, type LayerSpec } from '../layerSpecs';
 import {
@@ -464,7 +465,8 @@ fn motionDecayScale(magnitude: f32, bias: f32, enabled: bool) -> f32 {
 /**
  * The layer-dependent halves of the overlap test, shared by the fragment
  * (`emitCoincidenceDecayWgsl`) and compute (`emitCoincidenceComputeWgsl`)
- * emitters.
+ * emitters — and by the particle `emit` kernel (`templates/particles.ts`),
+ * which spawns exactly where the stamp would paint.
  *
  * Both passes compute the same thing from the same `c0..cN` locals — the only
  * difference between them is how those locals are read (sampled vs. loaded) and
@@ -479,7 +481,7 @@ fn motionDecayScale(magnitude: f32, bias: f32, enabled: bool) -> f32 {
  * them camelCase and the compute kernel snake_case, and a golden that has to be
  * read as "what shipped" is worth more than one naming convention.
  */
-interface CoincidenceNames {
+export interface CoincidenceNames {
   count: string;
   maxLum: string;
   dominant: string;
@@ -497,7 +499,7 @@ const SNAKE_NAMES: CoincidenceNames = {
   dominant: 'dominant_layer',
 };
 
-function coincidenceParts(layerCount: number, indent: string, names: CoincidenceNames): {
+export function coincidenceParts(layerCount: number, indent: string, names: CoincidenceNames): {
   counts: string;
   sums: string;
   variances: string;
@@ -823,7 +825,8 @@ export type CompositorUniformName =
   | 'viewportQuarterZoom'
   | 'halfOverlayAlpha'
   | 'viewportHalfOverlay'
-  | CompositorExtraTracerName;
+  | CompositorExtraTracerName
+  | PresentMatrixField;
 
 const compositorLayouts = new Map<string, UniformLayout<CompositorUniformName>>();
 
@@ -859,6 +862,14 @@ export function compositorUniformLayout(
     { name: 'halfOverlayAlpha', kind: 'f32' },
     { name: 'viewportHalfOverlay', kind: 'u32' },
     ...extraTracers(tracerCount).map((j) => ({ name: `tracerOpacity${j}` as const, kind: 'f32' as const })),
+    // Presentation matrix (row-major), from `color/presentation.ts`: identity
+    // for `srgb`, `SRGB_TO_DISPLAY_P3` for `display-p3`. Last, so no earlier
+    // field moves.
+    ...PRESENT_MATRIX_FIELDS.map((name, i) => ({
+      name,
+      kind: 'f32' as const,
+      ...(i === 0 ? { doc: 'Linear presentation matrix, row-major (color/presentation.ts).' } : {}),
+    })),
   ];
   const layout = defineUniformLayout('CompositorUniforms', fields, { column: 19 });
   compositorLayouts.set(key, layout);
@@ -877,18 +888,34 @@ const extraTracers = (tracerCount: number): number[] =>
  * shipped pair — `persistBelow` under the layers, `persistAbove` over them —
  * and two emits exactly the shipped compositor. Every one after them (a third
  * timescale, `tracer2`, …) is an extra accumulator, blended deepest first in
- * input order, beneath the `below` tracer.
+ * input order, beneath the `below` tracer — except the last `overlayCount`,
+ * which are screened on top of everything, after the `above` tracer (the
+ * particle trail: born where layers overlap, it would otherwise be hidden
+ * under them). An overlay is light — premultiplied colour — and is screened
+ * in RGB only, never alpha-blended: the accumulators live in the internal
+ * format, which under `rg11b10ufloat` has no alpha, so an alpha blend would
+ * cover the frame. `overlayCount` 0 emits exactly what it did before it
+ * existed.
  */
 export function emitCompositorWgsl(
   layerCount: number,
   blendHelpers: string,
   tracerCount: number = SHIPPED_TRACER_COUNT,
+  overlayCount = 0,
 ): string {
   if (!Number.isInteger(tracerCount) || tracerCount < SHIPPED_TRACER_COUNT) {
     throw new RangeError(`A compositor blends at least ${SHIPPED_TRACER_COUNT} tracers, got ${tracerCount}.`);
   }
+  const allExtras = extraTracers(tracerCount);
+  if (!Number.isInteger(overlayCount) || overlayCount < 0 || overlayCount > allExtras.length) {
+    throw new RangeError(
+      `A compositor with ${allExtras.length} extra tracer(s) cannot overlay ${overlayCount} of them.`,
+    );
+  }
   const layers = layerList(layerCount);
-  const extras = extraTracers(tracerCount);
+  const extras = allExtras;
+  const deepExtras = allExtras.slice(0, allExtras.length - overlayCount);
+  const topExtras = allExtras.slice(allExtras.length - overlayCount);
   const bindings = layers
     .map((i) => `@group(0) @binding(${i + 1}) var layer${i}         : texture_2d<f32>;`)
     .join('\n');
@@ -904,9 +931,14 @@ export function emitCompositorWgsl(
   const extraScaled = extras
     .map((j) => `  let pTracer${j}Scaled = scale_premultiplied(pTracer${j}, cu.tracerOpacity${j});`)
     .join('\n');
-  const extraBlend = extras
+  const extraBlend = deepExtras
     .map((j) => `    finalCol = blend(finalCol, pTracer${j}Scaled, cu.tracerBlendMode);`)
     .join('\n');
+  // Appended to the line that blends the `above` tracer, so with no overlay
+  // the emitted text is exactly the shipped compositor's.
+  const overlayBlend = topExtras
+    .map((j) => `\n    finalCol = vec4<f32>(1.0 - (1.0 - finalCol.rgb) * (1.0 - min(pTracer${j}.rgb * cu.tracerOpacity${j}, vec3<f32>(1.0))), finalCol.a);`)
+    .join('');
   const samples = layers
     .map((i) => `  let c${i}      = textureSample(layer${i},       cSampler, sampleUV);`)
     .join('\n');
@@ -946,6 +978,17 @@ ${extraBindings}
 
 ${emitUniformStructWgsl(compositorUniformLayout(layerCount, tracerCount))}
 @group(0) @binding(${uniformBinding}) var<uniform> cu : CompositorUniforms;
+
+// Unclamped so Canvas HDR (identity) keeps its above-white values; the SDR
+// encode clips after the conversion.
+fn present_gamut(c: vec3<f32>) -> vec3<f32> {
+  let m = mat3x3<f32>(
+    vec3<f32>(cu.presentM00, cu.presentM10, cu.presentM20),
+    vec3<f32>(cu.presentM01, cu.presentM11, cu.presentM21),
+    vec3<f32>(cu.presentM02, cu.presentM12, cu.presentM22),
+  );
+  return m * c;
+}
 
 fn viewportSampleUV(uv: vec2<f32>) -> vec2<f32> {
   if (cu.viewportQuarterZoom == 0u) {
@@ -1004,12 +1047,12 @@ ${variances}
     finalCol = alpha_blend(finalCol, layerCol);
 ${extraBlend}
     finalCol = blend(finalCol, pBelowScaled, cu.tracerBlendMode);
-    finalCol = blend(finalCol, pAboveScaled, cu.tracerBlendMode);
+    finalCol = blend(finalCol, pAboveScaled, cu.tracerBlendMode);${overlayBlend}
   } else if (cu.outputMode == 2u) {
     // Tracer Only: suppress live layers.
 ${extraBlend}
     finalCol = blend(finalCol, pBelowScaled, cu.tracerBlendMode);
-    finalCol = blend(finalCol, pAboveScaled, cu.tracerBlendMode);
+    finalCol = blend(finalCol, pAboveScaled, cu.tracerBlendMode);${overlayBlend}
   } else if (cu.outputMode == 3u) {
     finalCol = stamp;
   } else {
@@ -1017,7 +1060,7 @@ ${extraBlend}
 ${extraBlend}
     finalCol = blend(finalCol, pBelowScaled, cu.tracerBlendMode);
     finalCol = alpha_blend(finalCol, layerCol);
-    finalCol = blend(finalCol, pAboveScaled, cu.tracerBlendMode);
+    finalCol = blend(finalCol, pAboveScaled, cu.tracerBlendMode);${overlayBlend}
   }
 
   // Force opaque output. Without this, no-layer / no-tracer regions produce
@@ -1040,7 +1083,9 @@ ${extraBlend}
     graded = mix(graded, diagOverlay, clamp(cu.diagnosticsOpacity, 0.0, 1.0));
   }
   // The canvas format is never an -srgb one, so this pass owns the OETF.
-  return vec4<f32>(encode_display(graded), 1.0);
+  // Presentation space: the clipped linear-sRGB frame through the
+  // presentation matrix (identity for srgb), then the OETF.
+  return vec4<f32>(encode_display(present_gamut(graded)), 1.0);
 }
 
 @fragment
@@ -1206,6 +1251,40 @@ export function emitHistoryWriteWgsl(): string {
 @fragment
 fn main(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
   return textureSample(tex, texSampler, uv);
+}
+`;
+}
+
+export const HISTORY_LOOP_UNIFORMS = defineUniformLayout('HistoryLoopUniforms', [
+  { name: 'gain', kind: 'f32', doc: 'How much of the picture coming back round the loop survives a trip.' },
+  { name: '_pad0', kind: 'f32' },
+  { name: '_pad1', kind: 'f32' },
+  { name: '_pad2', kind: 'f32' },
+], { column: 6 });
+
+/**
+ * `history` in `loop` mode → the write half, mixing instead of copying.
+ *
+ * `live` is the picture entering the loop this frame; `fed` is what came back
+ * round it — the previous ring slot, after whatever the graph did to it (a
+ * `warp`, say). The brighter of the two lands in the ring slot at the head, the
+ * fed side scaled by `gain` so the loop fades instead of saturating. A loop has
+ * no taps pass: every reader binds a previous slot directly.
+ */
+export function emitHistoryLoopWgsl(): string {
+  return /* wgsl */ `
+@group(0) @binding(0) var texSampler : sampler;
+@group(0) @binding(1) var live       : texture_2d<f32>;
+@group(0) @binding(2) var fed        : texture_2d<f32>;
+
+${emitUniformStructWgsl(HISTORY_LOOP_UNIFORMS)}
+@group(0) @binding(3) var<uniform> lu : HistoryLoopUniforms;
+
+@fragment
+fn main(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
+  let now = textureSample(live, texSampler, uv);
+  let back = textureSample(fed, texSampler, uv) * lu.gain;
+  return max(now, back);
 }
 `;
 }

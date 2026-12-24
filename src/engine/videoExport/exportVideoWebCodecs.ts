@@ -1,4 +1,5 @@
-import type { ChromashiftRenderer } from '../types/RendererContracts';
+import { getReadback2DContext } from '../gpu/readbackContext';
+import type { ExportRenderer } from '../types/RendererContracts';
 import type { ChromashiftState } from '../../state/types';
 import { exportVideoFrameLoop } from './exportVideoFrameLoop';
 import {
@@ -30,7 +31,7 @@ function qualityBitrate(quality: VideoExportRequest['quality'], mediabunny: Medi
  * mediabunny is lazy-loaded so it stays out of the initial bundle.
  */
 export async function exportVideoWebCodecs(
-  renderer: ChromashiftRenderer,
+  renderer: ExportRenderer,
   state: ChromashiftState,
   liveAngles: number[],
   baseWidth: number,
@@ -57,7 +58,8 @@ export async function exportVideoWebCodecs(
   const exportCanvas = document.createElement('canvas');
   exportCanvas.width = dims.width;
   exportCanvas.height = dims.height;
-  const exportCtx = exportCanvas.getContext('2d', { willReadFrequently: true });
+  // Drawn and encoded, never read back: no willReadFrequently.
+  const exportCtx = getReadback2DContext(exportCanvas);
   if (!exportCtx) {
     throw new Error('Could not create 2D context for video export.');
   }

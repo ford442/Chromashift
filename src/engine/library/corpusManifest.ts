@@ -158,7 +158,8 @@ export async function fetchCorpusManifest(
 
   if (!response.ok) {
     if (cached) return { entries: cached.entries, fromCache: true };
-    throw new Error(`Failed to fetch image list from ${endpoint}: ${response.statusText}`);
+    // The status leads so the page can say what the server answered (#270).
+    throw new Error(`Failed to fetch image list from ${endpoint}: HTTP ${response.status} ${response.statusText}`.trimEnd());
   }
 
   const etag = response.headers.get('etag');

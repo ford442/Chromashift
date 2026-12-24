@@ -2,9 +2,29 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Where to deploy. Staging is the release gate; production only after staging is verified."
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
+      action:
+        description: "deploy: ship the release's artifact. rollback: point the site at a kept release (docs/RELEASE.md)."
+        type: choice
+        options:
+          - deploy
+          - rollback
+        default: deploy
+      release:
+        description: "deploy: the tag whose GitHub release artifact to ship (e.g. v1.0.0-rc.1). rollback: a kept release name from --list, or empty for the one before live."
+        required: false
+        default: ""
 
 concurrency:
-  group: deploy-${{ github.workflow }}
+  # One job at a time per site, whatever the action.
+  group: deploy-${{ inputs.target }}
   cancel-in-progress: false
 
 permissions:
@@ -12,21 +32,58 @@ permissions:
 
 jobs:
   deploy:
-    name: Build and deploy to test server
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: ${{ inputs.action }} ${{ inputs.release }} to ${{ inputs.target }}
+    # Pinned, not `ubuntu-latest`: the image moving to 26.04 broke Playwright (#268).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ inputs.target }}
+      ACTION: ${{ inputs.action }}
+      RELEASE: ${{ inputs.release }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Check inputs
+        run: |
+          if ! [[ "$RELEASE" =~ ^[A-Za-z0-9._-]*$ ]]; then
+            echo "::error::release must be a tag or a release name"
+            exit 1
+          fi
+          if [ "$ACTION" = deploy ] && [ -z "$RELEASE" ]; then
+            echo "::error::A deploy needs a release tag (Release workflow output). Deploys never rebuild."
+            exit 1
+          fi
+
+      # Scripts and smoke specs come from the released commit, so they match the build.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.action == 'deploy' && format('refs/tags/{0}', inputs.release) || github.sha }}
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
 
-      - name: Build production bundle
+      # The exact bytes the Release workflow built and the manifest it published.
+      - name: Download and check the release artifact
+        if: inputs.action == 'deploy'
         run: |
-          npm ci
-          npm run build
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$RELEASE" --dir "$RUNNER_TEMP/release" --pattern 'chromashift-*.tar.gz' --pattern SHA256SUMS
+          cd "$RUNNER_TEMP/release"
+          tarball="$(ls chromashift-*.tar.gz)"
+          grep " $tarball\$" SHA256SUMS | sha256sum -c -
+          tar -xzf "$tarball" -C "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          grep "  dist/" "$RUNNER_TEMP/release/SHA256SUMS" | sha256sum -c --quiet -
+          echo "dist/ matches every SHA256SUMS entry"
+          sha="$(git rev-parse "refs/tags/$RELEASE^{commit}")"
+          echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
+          cat dist/version.json
+          node -e '
+            const v = JSON.parse(require("fs").readFileSync("dist/version.json", "utf8"));
+            if (v.sha !== process.argv[1]) { console.error(`stamp sha ${v.sha} != ${process.argv[1]}`); process.exit(1); }
+            if (v.dirty !== false) { console.error("build is dirty"); process.exit(1); }
+          ' "$sha"
 
       - uses: actions/setup-python@v5
         with:
@@ -35,16 +92,98 @@ jobs:
       - name: Install deploy dependencies
         run: pip install -r requirements-deploy.txt
 
+      # Credentials come only from repository secrets (Settings > Secrets and
+      # variables > Actions): DEPLOY_USER and DEPLOY_KEY (private key, PEM/OpenSSH).
       - name: Write deploy SSH key
         env:
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/chromashift_deploy
-          chmod 600 ~/.ssh/chromashift_deploy
+          if [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::Repository secrets DEPLOY_USER and DEPLOY_KEY must both be set (see README, Deploying)."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/chromashift_deploy"
+          (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$key")
+          echo "DEPLOY_KEY_FILE=$key" >> "$GITHUB_ENV"
 
       - name: Deploy dist/ via SFTP
+        if: inputs.action == 'deploy'
         env:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_KEY: ~/.ssh/chromashift_deploy
-        run: python deploy.py
+          DEPLOY_KEY: ${{ env.DEPLOY_KEY_FILE }}
+        run: python deploy.py --target "$TARGET" --dist dist
+
+      - name: Roll back
+        if: inputs.action == 'rollback'
+        env:
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KEY: ${{ env.DEPLOY_KEY_FILE }}
+        run: |
+          python deploy.py --target "$TARGET" --rollback $RELEASE
+          python deploy.py --target "$TARGET" --list
+
+      - name: Live version.json
+        if: inputs.action == 'rollback'
+        run: |
+          case "$TARGET" in
+            staging) url="https://test.1ink.us/chromashift-staging/" ;;
+            production) url="https://test.1ink.us/chromashift/" ;;
+          esac
+          curl -fsS -H 'cache-control: no-cache' "${url}version.json"
+
+      - name: Remove deploy SSH key
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/chromashift_deploy"
+
+      # The deploy is only done when the live URL serves this commit: the root URL
+      # (not a listing), every file of this build with the right MIME type, the
+      # isolation headers, and a live version.json equal to this commit.
+      - name: Verify the live site
+        if: inputs.action == 'deploy'
+        run: |
+          case "$TARGET" in
+            staging) url="https://test.1ink.us/chromashift-staging/" ;;
+            production) url="https://test.1ink.us/chromashift/" ;;
+          esac
+          node scripts/verify-deploy.mjs "$url" --sha "$RELEASE_SHA"
+
+      # The release smoke suite (#269) against the site just deployed: every core
+      # flow in WebGPU (SwiftShader) and WebGL behind the console/network gate, the
+      # live version.json checked against this commit, then the State of the App
+      # report. Staging also runs every upscaler the panel offers (real models,
+      # minutes each), which is why that project is staging-only.
+      - uses: actions/cache@v4
+        if: inputs.action == 'deploy'
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        if: inputs.action == 'deploy'
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Release smoke against the deployed site
+        if: inputs.action == 'deploy'
+        run: |
+          case "$TARGET" in
+            staging) url="https://test.1ink.us/chromashift-staging/"; extra="--project release-upscale" ;;
+            production) url="https://test.1ink.us/chromashift/"; extra="" ;;
+          esac
+          npm run release:smoke -- "$url" --sha "$RELEASE_SHA" --project release-webgpu --project release-webgl $extra --report
+        env:
+          CI: true
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && inputs.action == 'deploy' }}
+        with:
+          name: release-smoke-${{ inputs.target }}
+          path: |
+            release-results/results.json
+            release-results/gate/
+            release-results/screenshots/
+            release-results/report/
+            release-results/html/
+          retention-days: 30

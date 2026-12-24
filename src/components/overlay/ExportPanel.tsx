@@ -104,6 +104,7 @@ export const ExportPanel = memo(function ExportPanel({
           </span>
           <input
             type="range"
+            aria-label="Export resolution scale"
             min={0.25}
             max={2}
             step={0.05}
@@ -235,8 +236,13 @@ export const ExportPanel = memo(function ExportPanel({
           Encoding: {codecSupport.encodingLabel ?? 'unsupported'}
         </div>
         {!canExport && !exportingVideo && (
-          <div className="text-[9px] text-rose-300/90 font-mono bg-rose-900/20 border border-rose-500/20 rounded px-1.5 py-1">
-            Neither WebCodecs nor MediaRecorder is available in this browser. See docs/VIDEO_EXPORT.md.
+          <div
+            role="status"
+            data-testid="video-export-unsupported"
+            className="text-[10px] text-rose-300/90 font-mono bg-rose-900/20 border border-rose-500/20 rounded px-1.5 py-1"
+          >
+            Video export is not available in this browser: neither WebCodecs nor MediaRecorder is supported. Use a
+            current Chrome or Edge. See docs/VIDEO_EXPORT.md.
           </div>
         )}
       </div>

@@ -38,8 +38,11 @@ function selectionFor(value: string): PassGraphSelection {
  * Every session compiles a graph and draws it with its backend's executor
  * (`WebGpuGraphExecutor`, `WebGLGraphExecutor`) — the default graph unless
  * `?graph=blur` / `?graph=warp`, the starter graphs `?graph=smear` /
- * `?graph=feedback` or `?graph=trails3` (or a stored `chromashift.passGraph`
- * preference) select another.
+ * `?graph=feedback` or `?graph=trails3`, the closed feedback loop
+ * `?graph=recurse` or the particle chain `?graph=particles` (both WebGPU
+ * only: WebGL refuses a loop history and the compute nodes by name and draws
+ * the default graph) — or a stored `chromashift.passGraph` preference —
+ * select another.
  *
  * The URL wins over the stored preference, and storage a hardened browser
  * blocks reads as "no preference".
@@ -73,7 +76,9 @@ export function setStoredPassGraphPreference(name: GraphPresetName | null): void
 }
 
 /**
- * Compile the selected graph for `backend` and publish the breadcrumbs.
+ * Compile the selected graph for `backend` and publish the breadcrumbs. The
+ * render worker passes the page's `selection`: it has no URL or storage of
+ * its own to read.
  *
  * Returns the compiled graph, or `null` when compilation refused it — the
  * refusal is published rather than swallowed. A refused shape still draws:
@@ -82,8 +87,8 @@ export function setStoredPassGraphPreference(name: GraphPresetName | null): void
 export function activatePassGraph(
   backend: GraphBackend,
   layerCount?: number,
+  selection: PassGraphSelection = passGraphSelection(),
 ): CompiledGraph | null {
-  const selection = passGraphSelection();
   try {
     const compiled = compileGraph(buildGraphPreset(selection.name, layerCount), backend);
     publish(true, compiled, null, selection.name);

@@ -1,4 +1,5 @@
-import type { ChromashiftRenderer } from '../types/RendererContracts';
+import { getReadback2DContext } from '../gpu/readbackContext';
+import type { ExportRenderer } from '../types/RendererContracts';
 import type { ChromashiftState } from '../../state/types';
 import { exportVideoFrameLoop } from './exportVideoFrameLoop';
 import {
@@ -26,7 +27,7 @@ function waitForRecorderStop(recorder: MediaRecorder): Promise<Blob> {
  * Offline frame-by-frame export via MediaRecorder + manual `requestFrame()`.
  */
 export async function exportVideoMediaRecorder(
-  renderer: ChromashiftRenderer,
+  renderer: ExportRenderer,
   state: ChromashiftState,
   liveAngles: number[],
   baseWidth: number,
@@ -43,7 +44,8 @@ export async function exportVideoMediaRecorder(
   const exportCanvas = document.createElement('canvas');
   exportCanvas.width = dims.width;
   exportCanvas.height = dims.height;
-  const exportCtx = exportCanvas.getContext('2d', { willReadFrequently: true });
+  // Drawn and captured, never read back: no willReadFrequently.
+  const exportCtx = getReadback2DContext(exportCanvas);
   if (!exportCtx) {
     throw new Error('Could not create 2D context for video export.');
   }
@@ -78,9 +80,9 @@ export async function exportVideoMediaRecorder(
         0,
       );
 
-      if ('requestFrame' in videoTrack && typeof videoTrack.requestFrame === 'function') {
-        videoTrack.requestFrame();
-      }
+      // Only a `CanvasCaptureMediaStreamTrack` has it; absent, the recorder
+      // samples the canvas on its own clock.
+      (videoTrack as MediaStreamTrack & { requestFrame?: () => void }).requestFrame?.();
     }
   } finally {
     recorder.stop();

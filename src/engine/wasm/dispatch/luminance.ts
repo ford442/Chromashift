@@ -16,7 +16,7 @@ import { tsComputeAverageLuminance, tsComputeAverageLuminanceStrided } from '../
  * @param useWasm  Attempt to use the C++ WASM engine.
  * @returns        Average luminance in [0, 255].
  */
-export function computeAverageLuminanceWith(
+function computeAverageLuminanceWith(
   image: PixelSource,
   useWasm: boolean,
 ): number {
@@ -125,6 +125,23 @@ export function computeImageAverageLuminanceWith(
   }
 
   return computeAverageLuminanceWith(image, useWasm);
+}
+
+/**
+ * {@link computeImageAverageLuminanceWith} over RGBA bytes already decoded —
+ * the same samples (above 256 px a full-resolution stride of
+ * `floor(max(w,h) / 256)`, otherwise every pixel), for a host with no canvas
+ * to read an image through: the headless renderer (docs/HEADLESS.md).
+ */
+export function computePixelsAverageLuminanceWith(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  useWasm: boolean,
+): number {
+  const maxDim = Math.max(width, height);
+  const stride = maxDim > 256 ? Math.max(1, Math.floor(maxDim / 256)) : 1;
+  return computeAverageLuminanceStridedWith(pixels, width, height, stride, useWasm);
 }
 
 /**

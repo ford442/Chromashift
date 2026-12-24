@@ -36,9 +36,12 @@ npm run shaders:validate  # Dump every WGSL/GLSL variant; naga + glslangValidato
 npm run test:e2e  # Playwright E2E (all projects; install browsers first)
 npm run test:e2e:webgl   # Playwright chromium: explicit WebGL diagnostic backend
 npm run test:e2e:webgpu  # WebGPU smoke + compare layouts (chromium-webgpu project)
+npm run test:gpu  # Vitest project `gpu`: Dawn in Node — pixel goldens + browser parity (needs a Vulkan driver)
+npx chromashift render <settings.json> --image <img> --out clip.mp4  # Headless CLI — see docs/HEADLESS.md
 npm run test:e2e:browsers  # WebGPU smoke + executor specs in Firefox and WebKit (skip without navigator.gpu)
 npm run test:cpp  # C++ host tests (g++, no Emscripten); :werror / :asan variants exist
 npm run test:cpp:simd # the same suite on the em++ -msimd128 build + bit-exact SIMD/scalar parity (needs emsdk)
+npm run test:cpp:simd:asan # the SIMD128 build under ASan + UBSan (emcc -fsanitize; needs emsdk); :asan is the scalar build
 npm run bench:wasm # WASM kernel throughput (add -- --assert to enforce the CI floors)
 npm run preview   # Preview the production build locally
 ```
@@ -55,6 +58,9 @@ npm run preview   # Preview the production build locally
 `src/hooks/` or `App` (type-only imports included). Shared names such as `OverlayImageSource`
 and `EngineMode` live in the engine and `components/overlay/types.ts` re-exports them.
 `no-restricted-imports` in `eslint.config.js` enforces this in `npm run lint` (the `web` CI job).
+The frame path also stays off the page (#253): `no-restricted-globals` fails `window` and
+`document` under `engine/graph/exec`, `engine/webgpu` and `engine/frame`, which run in the
+render worker (see *Render transport* below).
 
 This tree covers every top-level directory under `src/`; file comments are illustrative,
 not exhaustive — grep the directory itself for the full file list.
@@ -65,8 +71,11 @@ src/
 ├── App.tsx                   # Root component — wires all hooks below, renders <AppUI>
 ├── index.css                 # @import "tailwindcss" + extensive gold/glass custom CSS
 ├── components/
-│   ├── AppUI.tsx              # Presentational root: canvas, previews, ImageStrip, overlay
+│   ├── AppUI.tsx              # Presentational root: the layout grid (see *Page layout*), owns `controlsCollapsed`
+│   ├── ChromeShell.tsx, PreviewStrip.tsx, ControlsToggle.tsx, chromeLayout.ts  # top/bottom bars, previews, panel toggle, the collapse breakpoint
+│   ├── Notices.tsx, GpuErrorOverlay.tsx, LoadStatusNotice.tsx  # the banner row, the fatal-GPU modal, the loading/failed notice in the stage
 │   ├── ImageStrip.tsx         # Bottom toolbar: browser toggle + live-source controls
+│   ├── TimelinePanel.tsx      # Timeline transport, scrubber and keyframe lanes (its own grid row above the bottom bar)
 │   ├── CorpusBrowser.tsx      # Virtualized, searchable corpus panel (LOCAL/REMOTE badges)
 │   ├── RotaryKnob.tsx         # Reusable rotation-angle dial control
 │   └── overlay/               # NunifOverlay split into per-concern section panels
@@ -77,36 +86,42 @@ src/
 │       └── useOverlaySections.ts, types.ts, constants.ts
 ├── hooks/                    # App.tsx's logic, extracted so the component stays declarative
 │   ├── useChromashiftStore.ts    # Thin façade: reducer + ref-sync + composed actions (see refs/, store/)
-│   ├── refs/                     # Typed ref sub-bundles (Dom, Gpu, Media, Compare, Reactive) + textureRouting
+│   ├── refs/                     # Typed ref sub-bundles (Dom, Gpu — the RenderHost —, Media, Compare, Reactive)
 │   ├── store/                    # Ref-dependent store helpers (selectSourceIndex, angle handlers)
 │   ├── appUiProps/               # Segment prop builders aligned with AppUI.types segments
 │   ├── useAppUiProps.ts          # Composes appUiProps/* builders into AppUIProps
-│   ├── useAppWebGPUInit.ts       # WebGPU/WebGL bootstrap, initial image list + local library merge
+│   ├── useAppWebGPUInit.ts       # When to boot (RenderHost.boot), the GPU overlay, initial image list + local library merge
 │   ├── useImagePlayback.ts       # Loads the current/reference texture on index change, evicts old ones
 │   ├── useMediaHandlers.ts       # File/drop/upscale handlers (handleDropFiles, handleLoadFile, …)
 │   ├── useAnimationLoop.ts, useAppLifecycle.ts, useClassificationMask.ts,
 │   │   useTracerInspectInteraction.ts, useVideoExport.ts, usePresets.ts
+├── headless/                 # Node only, never bundled: the renderer on Dawn + `bin/chromashift` — see docs/HEADLESS.md
+│   ├── session.ts, HeadlessSurface.ts, dawn.ts  # The page's bootstrap over an offscreen PresentationTarget
+│   ├── cli.ts, render.ts, encode.ts, settings.ts, image.ts  # render / still / golden: export loop → ffmpeg | PNGs
+│   └── goldens.ts, *.gpu.test.ts, __golden__/  # The canonical pixel goldens (vitest project `gpu`)
 ├── state/                    # Reducer, slices, and (de)serialization — see `ChromashiftState`
 │   ├── chromashiftReducer.ts, defaults.ts, types.ts
 │   ├── actions/                  # Dispatch wrapper factories mirroring reducer slices (media, compare, reactive, …)
 │   ├── settingsSchema.ts, schemaFields.ts  # The preset schema (ranges + metadata) and its lenient decoder
 │   ├── params.ts                 # ParamPath registry: ParamSpec, getParam/withParam, sliderProps
+│   ├── timelineReducer.ts        # The `timeline` slice: document edits + transport (play/pause/stop/seek, record arm)
 │   └── serializeSettings.ts, presetUrl.ts, presetLibrary.ts, presetGallery.ts  # see docs/PRESETS.md
 ├── test/                     # DOM test support: domSetup.ts (RTL cleanup), renderAppHook.tsx (hook under the real store)
 └── engine/
     ├── graph/                # Pass-graph IR + compiler + WebGPU executor — see docs/PASS_GRAPH.md
     │   ├── types.ts, nodeKinds.ts     # The IR and the per-node-kind registry
-    │   ├── validate.ts, schedule.ts, allocate.ts  # DAG/type check, pass order, transient texture pool
+    │   ├── validate.ts, schedule.ts, allocate.ts  # DAG/type check, pass order (compute + render), transient texture + buffer pool
     │   ├── hash.ts, compile.ts        # Structural hash cache; validate→schedule→allocate→emit
     │   ├── capabilities.ts            # Which node kinds each backend can emit (WebGL: no warp/blur)
     │   ├── defaultGraph.ts            # Today's pipeline as a graph, for any layer count
     │   ├── layerSpecs.ts              # The band table the band-layer templates read
     │   ├── variants.ts                # GraphVariant / PassGraphSource: the graph built per frame (withMotionTerm)
-    │   ├── gate.ts                    # ?graph=blur|warp|smear|feedback|trails3 (the shape) + window.passGraph* breadcrumbs
-    │   ├── altGraphs.ts               # Named graph shapes the gate can select (blur, warp)
+    │   ├── gate.ts                    # ?graph=blur|warp|smear|feedback|trails3|particles (the shape) + window.passGraph* breadcrumbs
+    │   ├── altGraphs.ts               # Named graph shapes the gate can select (blur, warp, the particle chain)
     │   ├── exec/                      # Phase 2: walks compiled.passes and encodes the frame
     │   │   ├── plan.ts                # CompiledGraph → encodable steps (no WebGPU; owns coincidence fusion)
     │   │   ├── pool.ts                # AllocationPlan → textures, lazily; ping-pong + MSAA targets
+    │   │   ├── bufferPool.ts          # AllocationPlan.buffers → GPU buffers (the particle ring), lazily, byte-counted
     │   │   ├── nodePipelines.ts       # One emitted pass → shared program (layout + pipeline) + per-executor uniforms
     │   │   ├── programCache.ts        # Programs per device, shared by every slot's executor (keyed on the structural hash)
     │   │   ├── uniforms.ts            # RendererState → uniform values, for every encode path and both backends
@@ -128,11 +143,12 @@ src/
     │   ├── webgpuSession.ts      # bootstrapWebGpu(): one canvas's session on the page's leased device
     │   ├── adapter.ts            # Adapter + page device gate (≤ 2 requestDevice strategies), capability reports
     │   ├── canvasConfig.ts       # Canvas configure: SDR / hdr-extended, tone-mapping + HDR probes
+    │   ├── presentationTarget.ts # PresentationTarget: the canvas-context subset the renderer holds (canvas or HeadlessSurface)
     │   ├── webgpuProbe.ts        # Boot probe: adapter/device pre-flight + the failure overlay's report
     │   ├── TextureManager.ts     # Image fetch, ImageBitmap → GPUTexture, URL cache, evictExcept()
     │   ├── MotionFieldPass.ts    # WebGPU motion field (borrows the shared chore backend); halfFloat.ts packs its upload
     │   ├── WebGPUPipelines.ts, TracerInspectPass.ts, GpuReadback.ts  # inspect views + readback (they read the graph's outputs)
-    │   ├── StationaryPreviewRenderer.ts  # Isolated 128×128 side-preview thumbnails at preset angles
+    │   ├── StationaryPreviewRenderer.ts  # Isolated 256×256 side-preview thumbnails at preset angles (`STATIONARY_PREVIEW_SIZE`, drawn 1:1 on the Preview strip’s canvases)
     │   └── bindGroups.ts, GpuTimestampProfiler.ts  # identity-keyed bind-group slots; WebGPU perf HUD
     ├── webgl/                # WebGL2 diagnostic / XR renderer — draws the pass graph (graph/exec/WebGLGraphExecutor.ts)
     │   ├── WebGLRenderer.ts, WebGLDebugPasses.ts, WebGLReadback.ts,
@@ -143,6 +159,8 @@ src/
     │   └── shaders/          # GLSL sources — layers/persistence/compositor emitted from graph/templates/glsl.ts
     ├── gpu/                  # Backend-agnostic GPU setup
     │   ├── gpuOptions.ts         # Canvas/context options matrix both backends build from
+    │   ├── renderCanvas.ts       # The only getContext('webgpu' | 'webgl2'), configure() and requestDevice() calls
+    │   ├── readbackContext.ts    # The only 2D getContext: colour space + willReadFrequently per use
     │   └── gpuErrors.ts          # GpuRuntimeError + mappings, error scopes, device diagnostics, fatal breaker
     ├── textures/             # TextureCache: URL cache, LRU byte budget, in-flight dedupe — both texture managers sit on it
     ├── library/              # Where images come from
@@ -157,7 +175,8 @@ src/
     │   ├── Upscaler.ts           # Lazy Web Worker wrapper for the two upscale backends below
     │   ├── upscaler.worker.ts    # TF.js Real-ESRGAN / Real-CUGAN
     │   └── nunif.worker.ts       # onnxruntime-web swin_unet (waifu2x)
-    ├── workers/              # rpc.ts: the one typed main-thread ↔ worker channel all four workers use
+    ├── render/               # Render transport (#253): RenderService (the renderer), render.worker.ts, RenderHost (the page side), protocol.ts
+    ├── workers/              # rpc.ts: the one typed main-thread ↔ worker channel all five workers use
     ├── frame/                # FrameClock: the one requestAnimationFrame loop, in ordered phases
     ├── reactive/             # Audio analyser, MIDI controller, modulation
     ├── xr/                   # WebXR presenter (immersive-vr spike)
@@ -169,6 +188,11 @@ src/
     ├── stationaryPreview.ts  # Side-preview plan/states shared by both StationaryPreviewRenderers
     ├── collisionStats.ts     # Collision-stats tally + one-at-a-time request, shared by both readbacks
     ├── telemetryStore.ts     # useSyncExternalStore telemetry (angles, CPU/GPU timing, collision stats) — outside React state
+    ├── timeline/             # Performance timeline (schema v9, #224) — see docs/PRESETS.md#timeline
+    │   ├── types.ts, easing.ts, evaluate.ts  # The document; pure sampling (evaluateTimeline / applyTimeline)
+    │   ├── edit.ts, decode.ts                # Pure edits for the reducer; the lenient schema decoder
+    │   ├── TimelinePlayer.ts                 # Live playhead + manual overrides (timeline → reactive → manual)
+    │   └── timelineClock.ts                  # useSyncExternalStore playhead, outside React state
     ├── videoExport/          # Offline frame-by-frame WebM/MP4 export (WebCodecs + mediabunny, MediaRecorder fallback) — see docs/VIDEO_EXPORT.md
     ├── color/               # Named colour profiles — schema, validation, LUT baking
     │   ├── colorProfile.ts      # Types, built-ins (shared/colorProfiles.json), buildColorProfileLut
@@ -204,7 +228,7 @@ src/
 
 **Watching for regressions:** `useRenderCount` (`src/debug/renderCounts.ts`) tallies renders on `window.__renderCounts` when a session is started with `?debugRenders=1` (or `localStorage['chromashift:debugRenders'] = '1'`); it is inert otherwise. `__renderCounts.reset()` then `__renderCounts.snapshot()` brackets a window of interest. `e2e/render-churn.spec.ts` uses it to assert that an idle session re-renders *nothing*, that toggling the Perf HUD adds no re-renders outside the HUD's own subscribers, and that a tracer control re-renders `TracerPanel` alone. Note React StrictMode double-invokes render in dev, so dev counts are 2x the commit count — only zero vs. non-zero is meaningful.
 
-**Render-loop telemetry (`engine/telemetryStore.ts`):** angles, CPU/GPU timing, frame-time history, the performance-budget flag, and collision stats are *display telemetry*, not app state — none of it is serialized into presets (see `serializeSettings.ts`'s explicit `ui` allow-list). `useAnimationLoop` used to `dispatch()` this into the reducer 5-20×/sec (unconditionally every 200 ms for angles/CPU/GPU timing, plus frame history and the budget flag whenever the Perf HUD is on, plus a 1 Hz collision-stats poll in `useAppLifecycle.useCollisionStatsPoll`), which re-rendered the *entire* component tree — including `ImageStrip`'s few-thousand-entry corpus list — on every tick, even at complete idle. It is now a small `useSyncExternalStore` store: one independent slice per telemetry kind (`renderTelemetry.setAngles/setRenderCpuTiming/setRenderGpuTiming/setFrameTimeHistory/setPerformanceBudgetExceeded/setCollisionStats`), written directly by the render loop and the collision-stats poller — no dispatch, no tree re-render. Only the few leaf components that actually display a value subscribe, via `useLiveLayerAngle(layer)` / `useRenderCpuTiming()` / `useRenderGpuTiming()` / `useFrameTimeHistory()` / `usePerformanceBudgetExceeded()` / `useCollisionStats()`; each re-renders only itself when its own slice changes (`ChromeShell`'s `TelemetryBadge`, `DiagnosticsPanel`'s `PerfHudTelemetry` + `CollisionStatsReadout`, `LayerPanel`'s `LiveAngleKnob`). `state.layers.angles` remains in the reducer as the serialized *preset baseline* angle (used by `stationaryPreview.ts`, video export, and preset export) — it is updated only by a manual knob drag, a preset load, or reset, never by the animation loop's per-frame rotation. The leaf overlay panels (`components/overlay/*Panel.tsx`) and `ImageStrip`/`PreviewStrip`/`MainViewport`/`ChromeShell` are `React.memo`-wrapped, and the "Subscription model" rules above are what make those wrappers effective: each panel receives a narrowed prop slice and every handler in it is reference-stable, so a dispatch re-renders only the panels whose own fields moved. `buildRendererState` writes into a caller-owned `RendererState` per renderer slot (`'main'`, `'compareB'`, keyed internally by `slot` — pass no `slot` for one-off callers like tests, WebXR, or offline video export) instead of allocating a fresh object graph every frame; see `buildRendererState.test.ts`'s "per-slot object reuse" tests for the reference-stability contract.
+**Render-loop telemetry (`engine/telemetryStore.ts`):** angles, CPU/GPU timing, frame-time history, the performance-budget flag, and collision stats are *display telemetry*, not app state — none of it is serialized into presets (see `serializeSettings.ts`'s explicit `ui` allow-list). `useAnimationLoop` used to `dispatch()` this into the reducer 5-20×/sec (unconditionally every 200 ms for angles/CPU/GPU timing, plus frame history and the budget flag whenever the Perf HUD is on, plus a 1 Hz collision-stats poll in `useAppLifecycle.useCollisionStatsPoll`), which re-rendered the *entire* component tree — including `ImageStrip`'s few-thousand-entry corpus list — on every tick, even at complete idle. It is now a small `useSyncExternalStore` store: one independent slice per telemetry kind (`renderTelemetry.setAngles/setRenderCpuTiming/setRenderGpuTiming/setFrameTimeHistory/setPerformanceBudgetExceeded/setCollisionStats`), written by `useAnimationLoop` from the render service's `telemetry` events and by the collision-stats poller — no dispatch, no tree re-render. Only the few leaf components that actually display a value subscribe, via `useLiveLayerAngle(layer)` / `useRenderCpuTiming()` / `useRenderGpuTiming()` / `useFrameTimeHistory()` / `usePerformanceBudgetExceeded()` / `useCollisionStats()`; each re-renders only itself when its own slice changes (`ChromeShell`'s `TelemetryBadge`, `DiagnosticsPanel`'s `PerfHudTelemetry` + `CollisionStatsReadout`, `LayerPanel`'s `LiveAngleKnob`). `state.layers.angles` remains in the reducer as the serialized *preset baseline* angle (used by `stationaryPreview.ts`, video export, and preset export) — it is updated only by a manual knob drag, a preset load, or reset, never by the animation loop's per-frame rotation. The leaf overlay panels (`components/overlay/*Panel.tsx`) and `ImageStrip`/`PreviewStrip`/`MainViewport`/`ChromeShell` are `React.memo`-wrapped, and the "Subscription model" rules above are what make those wrappers effective: each panel receives a narrowed prop slice and every handler in it is reference-stable, so a dispatch re-renders only the panels whose own fields moved. `buildRendererState` writes into a caller-owned `RendererState` per renderer slot (`'main'`, `'compareB'`, keyed internally by `slot` — pass no `slot` for one-off callers like tests, WebXR, or offline video export) instead of allocating a fresh object graph every frame; see `buildRendererState.test.ts`'s "per-slot object reuse" tests for the reference-stability contract.
 
 ### Renderer Selection / WebGL2 Diagnostic Backend
 
@@ -232,7 +256,8 @@ WebGPU path only: secure context → `navigator.gpu` → `requestAdapter`, publi
 `window.webgpuProbe` `{ ok, browser, stage, reason, adapter, features, limits }`.
 It stops before `requestDevice()` and shares the page-lifetime adapter cache
 with bootstrap. One `GPUDevice` per page: `requestDevice` walks at most two
-strategies (`default-limits` → `no-optional-features`), then stops; a lost
+strategies (`default-limits` → `no-optional-features`, which keeps the
+compatibility-mode limits and drops only the optional features), then stops; a lost
 device releases the page's adapter too, so **Retry GPU** requests a fresh one
 (an adapter that has made a device cannot make another). `E_OUTOFMEMORY` sets a fatal circuit breaker — no further
 `requestDevice` until reload. Resize reconfigures the existing device; it
@@ -256,7 +281,7 @@ WebGL-only debug helpers are in the Renderer panel:
 
 The WGSL and GLSL sources for the band layers, the coincidence/decay (persistence) pass and the compositor are **emitted** from the node templates in `src/engine/graph/templates/` rather than hand-written — one template plus a band table (`graph/layerSpecs.ts`) instead of three copies per backend. `src/engine/graph/shaderParity.test.ts` pins the emitted output against `graph/__golden__/`, the pre-refactor sources, so a template change that alters the rendered result fails loudly on both backends.
 
-On WebGPU the graph is also **executed** — it is the renderer: `WebGpuGraphExecutor` walks `compiled.passes` and binds the allocator's pool for every frame, view, export, stationary preview and compare slot. The hand-written five-pass encoder (`PersistencePass`, `CompositorPass`, `BindGroupCache`) is gone; `?graph=` only selects a shape (`?graph=0`, its one-release escape hatch, now draws the default graph). The default graph is that topology, and it still draws the hand encoder's frames, which are pinned in `e2e/__golden__/` (the compute-fed stamp's ±1 was accepted — see PASS_GRAPH.md § *Pixel parity* and § *The compute-fed stamp*); `?graph=blur` and `?graph=warp` are different shapes that draw with no renderer edit, and the JSON starters `?graph=smear` (a `history` trail pushed along the motion field by `displace`) and `?graph=feedback` use node kinds the hand encoder had no equivalent for; `?graph=trails3` adds a third tracer timescale, which its two-tracer compositor could not draw. The renderer adopts a graph *source* and builds the variant each frame needs — the temporal term (`motionMode`) is a `motion` node present only while a mode is on, and on an HDR canvas the `output` presents `hdr-extended` — with each variant compiled, and its pipelines validated, once. A variant draws only once the device has validated its pipelines — until then the last validated variant keeps the canvas — so an emitted shader the device rejects is an `invalid-pipeline` refusal, and that variant draws the default graph, not a black canvas. Every orchestrator slot (the main canvas, `compare-b`, the quad cells) owns an executor of its own, sharing the device's compiled programs (`graph/exec/programCache.ts`), so a compare layout compiles nothing the main canvas has not; `window.passGraphSlotsExecuting` reports each slot. The WebGL diagnostic / XR backend draws the same graphs: `WebGLGraphExecutor` walks the same encode plan over an FBO pool (`TexturePool`, shared with WebGPU) with programs cached per GL context, every shape — `warp`, `blur`, `history`, `displace`, a third tracer — has a GLSL template, and its default-graph frame is pinned in `e2e/__golden__/webgl-default-composite.png` (captured from the hand-written WebGL passes it replaced). The headset draws the session's graph through it too. See [docs/PASS_GRAPH.md](docs/PASS_GRAPH.md) § *The WebGL executor*.
+On WebGPU the graph is also **executed** — it is the renderer: `WebGpuGraphExecutor` walks `compiled.passes` and binds the allocator's pool for every frame, view, export, stationary preview and compare slot. The hand-written five-pass encoder (`PersistencePass`, `CompositorPass`, `BindGroupCache`) is gone; `?graph=` only selects a shape (`?graph=0`, its one-release escape hatch, now draws the default graph). The default graph is that topology, and it still draws the hand encoder's frames, which are pinned in `e2e/__golden__/` (the compute-fed stamp's ±1 was accepted — see PASS_GRAPH.md § *Pixel parity* and § *The compute-fed stamp*); `?graph=blur` and `?graph=warp` are different shapes that draw with no renderer edit, and the JSON starters `?graph=smear` (a `history` trail pushed along the motion field by `displace`) and `?graph=feedback` (a same-frame colour displace) use node kinds the hand encoder had no equivalent for; `?graph=recurse` is the closed loop — a `warp` reading a `history` with `loop: true` through its previous-slot edge, mixed back into the ring (WebGPU only: WebGL refuses the loop history by name and draws the default graph; see PASS_GRAPH.md § *Closing the loop*); `?graph=trails3` adds a third tracer timescale, which its two-tracer compositor could not draw; and `?graph=particles` is the first graph with **buffer resources and compute stages** — `emit` and `advect` run as compute passes in the frame's own encoder over a fixed-capacity particle ring, `splat` draws it indirect, and a trail `decay` accumulates it (WebGPU only: WebGL refuses the compute nodes by name and draws the default graph; see PASS_GRAPH.md § *Buffers and compute stages*). The renderer adopts a graph *source* and builds the variant each frame needs — the temporal term (`motionMode`) is a `motion` node present only while a mode is on, and on an HDR canvas the `output` presents `hdr-extended` — with each variant compiled, and its pipelines validated, once. A variant draws only once the device has validated its pipelines — until then the last validated variant keeps the canvas — so an emitted shader the device rejects is an `invalid-pipeline` refusal, and that variant draws the default graph, not a black canvas. Every orchestrator slot (the main canvas, `compare-b`, the quad cells) owns an executor of its own, sharing the device's compiled programs (`graph/exec/programCache.ts`), so a compare layout compiles nothing the main canvas has not; `window.passGraphSlotsExecuting` reports each slot. The WebGL diagnostic / XR backend draws the same graphs: `WebGLGraphExecutor` walks the same encode plan over an FBO pool (`TexturePool`, shared with WebGPU) with programs cached per GL context, every shape — `warp`, `blur`, `history`, `displace`, a third tracer — has a GLSL template, and its default-graph frame is pinned in `e2e/__golden__/webgl-default-composite.png` (captured from the hand-written WebGL passes it replaced). The headset draws the session's graph through it too. See [docs/PASS_GRAPH.md](docs/PASS_GRAPH.md) § *The WebGL executor*.
 
 For shader-based effect work, prototype/inspect in `src/engine/webgl/` when browser automation needs visible pixels, then port the final logic into the node templates (`src/engine/graph/templates/`). Band thresholds must come from the canonical `BAND` table in `src/engine/math/bandClassification.ts` (via `BAND_WGSL` / `BAND_GLSL` in `bandLiterals.ts`) — never hardcode them in WGSL or GLSL; `src/engine/shaders/bandTable.test.ts` guards TS/WGSL/GLSL/C++ against divergence. The tracer-decay constants follow the same rule: the `DECAY` table in `src/engine/math/decay.ts` (from `shared/decay.json`) via `DECAY_WGSL` / `DECAY_GLSL` in `decayLiterals.ts`, guarded by `src/engine/shaders/decayTable.test.ts` — see [docs/wasm-engine.md](docs/wasm-engine.md#shared-decay-table-shareddecayjson). Keep thresholds, uniforms, and state fields aligned between both renderers when the effect is meant to be shared.
 
@@ -353,7 +378,8 @@ place of a still image — same rotating layers, tracers, and audio-reactive/MID
 the current frame into a texture reused across calls (recreated only on resolution change, no
 mip chain) so memory stays stable over long sessions. `useLiveSource` (`src/hooks/useLiveSource.ts`)
 registers a `sources`-phase task on the frame clock (see "Frame clock" below) for per-frame
-upload and once-a-second luminance resampling, and publishes `window.liveSourceActive` /
+upload; the render service measures the frames' luminance once a second itself and reports it
+as telemetry (`useLiveLuminance`), never through the reducer. The hook publishes `window.liveSourceActive` /
 `window.liveSourceKind` / `window.liveSourceFps` breadcrumbs. `media.liveSource` is
 runtime-only state — never serialized into presets, so a shared preset URL never silently
 requests camera/screen access. See [LIVE_SOURCE.md](docs/LIVE_SOURCE.md).
@@ -362,14 +388,26 @@ requests camera/screen access. See [LIVE_SOURCE.md](docs/LIVE_SOURCE.md).
 
 `Upscaler` (`src/engine/upscale/Upscaler.ts`) wraps two Web Workers, both created lazily via `new Worker(new URL('./*.worker.ts', import.meta.url), { type: 'module' })` inside the "Upscale Source" / "Upscale Output" click handlers (`src/hooks/useMediaHandlers.ts`). Vite emits each worker as its own chunk, so neither TF.js nor onnxruntime-web is fetched on initial page load — only after the user actually invokes an upscale. `npm run build` runs `check:dist`, which asserts `dist/` contains no `ort-wasm*.wasm` and that `dist/assets/index-*.js` has no `tfjs`/`ort-wasm` references.
 
-- **`upscaler.worker.ts`** — TF.js Real-ESRGAN / Real-CUGAN. Model weights are **not** bundled or CDN-hosted by default; set `VITE_UPSCALER_BASE` to a URL you self-host (containing `realesrgan/` and `realcugan/` model trees) or upscaling throws.
-- **`nunif.worker.ts`** — onnxruntime-web swin_unet (waifu2x). Model ONNX files default to `NUNIF_DEFAULT_BASE` in `Upscaler.ts`; override with `VITE_NUNIF_BASE` to self-host `models/swin_unet/` and `models/utils/`. The ORT wasm runtime is **not** bundled in `dist/` — Vite resolves `onnxruntime-web-use-extern-wasm` (see `vite.config.ts`) and the worker loads `ort-wasm-simd-threaded.{mjs,wasm}` at runtime from `VITE_NUNIF_ORT_WASM_BASE` (default `https://test.1ink.us/nunif/ort`). Mirror those two files from `node_modules/onnxruntime-web/dist/` on the server once per ORT version upgrade; for local dev without the mirror, point `VITE_NUNIF_ORT_WASM_BASE` at jsDelivr in `.env.local`.
+- **`upscaler.worker.ts`** — TF.js Real-ESRGAN / Real-CUGAN. Model weights are **not** bundled. `VITE_UPSCALER_BASE` (`https://js.1ink.us`, committed in `.env.production`; `check:dist` fails the build if it did not reach the bundle) points at the `realesrgan/` and `realcugan/` model trees; unset, upscaling throws.
+- **`nunif.worker.ts`** — onnxruntime-web swin_unet (waifu2x). Model ONNX files default to `NUNIF_DEFAULT_BASE` in `Upscaler.ts`; override with `VITE_NUNIF_BASE` to self-host `models/swin_unet/` and `models/utils/`. The ORT wasm runtime is **not** bundled in `dist/` — Vite resolves `onnxruntime-web-use-extern-wasm` (see `vite.config.ts`) and the worker loads `ort-wasm-simd-threaded.{mjs,wasm}` at runtime from jsDelivr at the **installed package's exact version** (`__ORT_WEB_VERSION__`, defined in `vite.config.ts`, resolved by `upscale/ortRuntime.ts`) — the glue must be the release the bundled JS shipped with, or ORT dies with `_OrtGetInputOutputMetadata is not a function` (a hand-mirrored 2024 copy did exactly that, #269). `VITE_NUNIF_ORT_WASM_BASE` overrides it for a self-hosted mirror you keep at the same version. A failed job is shown in the Upscale panel (`ui.upscaleError`, `data-testid="upscale-error"`), not just `console.error`.
 
 Both workers speak `UpscaleWorkerProtocol` (`src/engine/workers/upscaleProtocol.ts`) over the shared worker channel (see *Worker RPC* below), so a job always settles: a worker that crashes mid-job (an OOM on a large tile, a chunk that failed to load) rejects the job and clears `isBusy()`, and the next click spawns a fresh worker. `upscaler.worker.ts` picks its TF.js backend once per worker and keeps one model resident, disposing it when the model changes. Both workers cache downloaded models (`upscaler.worker.ts` in IndexedDB, browser HTTP cache for `nunif.worker.ts`) and post a `"Downloading model…"` progress message only on an actual first-time fetch, not on cache hits.
 
 ### Worker RPC (`engine/workers/rpc.ts`)
 
-All four workers — `analysis.worker`, `motion.worker`, `upscaler.worker`, `nunif.worker` — sit behind one typed channel rather than four hand-rolled `postMessage` protocols. Each worker exports a protocol type (`{ method: (req) => res }`, e.g. `MotionProtocol`) and registers handlers with `exposeWorkerRpc(self, handlers)`; its host calls `createWorkerRpc<Protocol>(factory, { label })` and `rpc.call(method, req, { transfer, onProgress, timeoutMs })`. The channel owns id correlation, typed progress, transfer lists in both directions (`ctx.transfer(…)` in a handler), and settlement: a handler that throws rejects that call alone; a worker-level `error` rejects every call in flight and drops the worker, so the next call spawns a fresh one; a `messageerror` rejects every call in flight; `terminate()` rejects what is pending. The worker is constructed on the first call, so creating a host never fetches its chunk. The hosts keep their own policy on top — `analysisWorkerHost` / `motionWorkerHost` still fall back to the in-process lane permanently after the first failure, which is what the `wasm-worker` → `wasm-inline` breadcrumbs report. Tests drive hosts through `workers/testing.ts` (`ScriptedWorker` to script replies and crashes, `LoopbackWorker` to run real handlers over a `MessageChannel`).
+All five workers — `analysis.worker`, `motion.worker`, `upscaler.worker`, `nunif.worker`, `render.worker` — sit behind one typed channel rather than hand-rolled `postMessage` protocols. Each worker exports a protocol type (`{ method: (req) => res }`, e.g. `MotionProtocol`) and registers handlers with `exposeWorkerRpc(self, handlers)`; its host calls `createWorkerRpc<Protocol>(factory, { label })` and `rpc.call(method, req, { transfer, onProgress, timeoutMs })`. The channel owns id correlation, typed progress, transfer lists in both directions (`ctx.transfer(…)` in a handler), and settlement: a handler that throws rejects that call alone; a worker-level `error` rejects every call in flight and drops the worker, so the next call spawns a fresh one; a `messageerror` rejects every call in flight; `terminate()` rejects what is pending. The worker is constructed on the first call, so creating a host never fetches its chunk. The hosts keep their own policy on top — `analysisWorkerHost` / `motionWorkerHost` still fall back to the in-process lane permanently after the first failure, which is what the `wasm-worker` → `wasm-inline` breadcrumbs report. Beyond calls, a channel carries **notifies** (`rpc.notify`: fire-and-forget, ordered with the calls around it — the render loop's `set-loop` and `resize`), **events** from the worker (`exposeWorkerRpc` returns an emitter; the host subscribes with `rpc.on` — breadcrumbs, telemetry, errors) and `rpc.onCrash`. Tests drive hosts through `workers/testing.ts` (`ScriptedWorker` to script replies and crashes, `LoopbackWorker` to run real handlers over a `MessageChannel`).
+
+### Render transport (`engine/render/`)
+
+The WebGPU renderer runs in a module worker on a transferred `OffscreenCanvas` (#253), so a long task on the page drops no frames. `RenderService` is the renderer — probe, device gate, orchestrator and slots, source decode and upload, image analysis, the live loop and its angle clock, readbacks, export — and runs either in `render.worker.ts` on the worker's own `FrameClock` (its `requestAnimationFrame`, or a `setTimeout` pacer) or in-process on the page's clock, behind the same `RenderProtocol`: **one class, two transports**. Hooks never hold a renderer; they call `refs.renderHostRef.current` (`RenderHost`), which picks the transport once per page before the first boot and is the page's whole view of the renderer.
+
+- **Transport choice** (`render/transport.ts`): `?renderer=webgl` (and WebXR) → main; **`?renderer=main`** → WebGPU on the page (the forced flag); otherwise the worker when the **`render-worker`** capability holds (`graph/capabilities.ts`: the page half — `Worker`, `OffscreenCanvas`, `transferControlToOffscreen`, `navigator.gpu` — checked on the page, the worker half by a `probe` call into a render worker: `navigator.gpu`, an `OffscreenCanvas` `webgpu` context and an adapter there). Never assumed by browser: anything short of a yes is the main transport. Breadcrumbs: `window.renderTransport` (`worker` / `main`), `window.renderTransportReason`, `window.gpuDevicesAcquired` (devices the page has had, counted where the device lives); the Diagnostics panel shows the transport and its reason.
+- **What the page sends**: `set-loop` with the store's frame description (`buildRenderLoopInput`, coalesced per task); canvas sizes (`sizeCanvas` + `flushResize`, since a transferred element no longer says); source loads (the service fetches and decodes); live frames as transferred `VideoFrame`s; reactive modulation from the page's `sources` phase (`reactive-forward`).
+- **What comes back**: forwarded breadcrumbs (`diagnostics.ts` `forwardDiagnostics` — the page's `window.*` keys are the same on both transports), `telemetry` (angles and timings into `renderTelemetry`), `runtime-error`, `perf-degrade`, `motion-demand`; readbacks by transfer.
+- **Video export** goes through `ExportRenderer` (`types/RendererContracts.ts`, `RenderHost.exportRenderer()`): each frame is a readback on either transport, and on the worker an `export-frame` steps the worker's clock offline, so the file is the same.
+- **`window.__renderDebug`** (armed by `?renderDebug=1` or `localStorage['chromashift:renderDebug'] = '1'`): `readPresentedFrame(slot)`, `loseDevice()`, `frameTimeline()` — how specs read canvas pixels, lose the device and time frames without patching page prototypes, which cannot reach a worker.
+
+See [docs/gpu-bootstrap.md § Render transport](docs/gpu-bootstrap.md#render-transport).
 
 ### Viewport Modes
 
@@ -398,6 +436,74 @@ The floating **Original / Separated / Tracer** thumbnails (`PreviewStrip.tsx`) a
 Full spec: **[docs/PREVIEW_VIEWS.md](docs/PREVIEW_VIEWS.md)**. Compare layouts:
 **[docs/COMPARE_VIEWS.md](docs/COMPARE_VIEWS.md)**.
 
+The tiles sit in a row of their own (under the stage in portrait or a narrow window, in a rail
+beside it in landscape) — never over the canvas (#270, *Page layout*). Their canvases are
+`STATIONARY_PREVIEW_SIZE` (256) square and drawn 1:1; CSS scales them to the tile. The WebGL
+backend refreshes Separated and Tracer only while paused, so while it plays those tiles carry an
+"Updates while paused" chip.
+
+### Page layout, responsive chrome & load states (#270)
+
+`#chromashift-container` is one CSS grid, not a canvas with chrome floating over it:
+columns `panel | stage | preview rail`, rows `banner · top bar · stage · previews · timeline · bottom bar`
+(`AppUI.tsx`). Empty `auto` tracks collapse, so kiosk mode (no chrome) leaves the stage the whole
+window. The WebGL canvas and the WebGPU swapchain are sized to the **stage** cell
+(`useCanvasResize`), not the window. Regions carry `data-region` (`panel`, `banner`, `topbar`,
+`stage`, `previews`, `timeline`, `bottombar`) — the layout audit keys on them, and the frame-golden
+specs hide every chrome region (`e2e/helpers/framePng.ts`) so the stage is the window.
+
+- **Breakpoints** are Tailwind's `sm` (40rem) plus two custom variants in `index.css`: `rail`
+  (`landscape and width >= 40rem` — the previews move to a side rail) and `short` (`height < 32rem`
+  — a landscape phone: compact banner). `--preview-tile` derives the rail tile size from the height.
+- **Control panel** (`overlay/NunifOverlay.tsx`): a grid item at `sm`+, a full-height drawer below
+  it (`max-sm:fixed`, and the chrome behind it is `max-sm:invisible`, so it cannot be tabbed to).
+  It starts collapsed on `(width < 40rem), (height < 32rem)` (`chromeLayout.ts`), so a phone opens
+  on the whole canvas. `ControlsToggle` is a native `<button>` (mouse, touch, Enter/Space) with
+  `aria-expanded`/`aria-controls`; it lives in the panel header when open and the top bar when
+  collapsed, and focus follows it across that move.
+- **Target size and names**: every control is at least 24×24 CSS px (WCAG 2.2 AA 2.5.8) — a
+  `@layer base` floor at the end of `index.css`, sliders with a 1.5rem hit area over a thin track —
+  and has an accessible name (`sliderProps()` returns `aria-label`; icon buttons carry `aria-label`).
+- **Telemetry is opt-in**: the CPU-ms / collision badge mounts only with Diagnostics → HUD on.
+- **Load states** (`engine/loadStatus.ts`): an external store (like `telemetryStore`) the loading
+  hooks write and the leaf `LoadStatusNotice` reads — renderer starting, image list loading or failed,
+  current image slow (> 700 ms) or failed. A failure is a `role="alert"` card with **Retry** (a handler
+  the hook registers with `registerLoadRetry`, so no callback goes through props) and, for an image,
+  **Try another image**. Messages come from `engine/loadFailure.ts` (HTTP status, host, "not
+  reachable", "not valid", never a raw `blob:` URL). Non-blocking notices (a refused pipeline, a bad
+  `?img=`, a dropped non-image, files that could not be stored) go in the `Notices` banner row with
+  Dismiss; the field behind them is `media.specificError`. A click on **Upscale Source** before
+  the renderer is ready, and a file picked before it, answer "The renderer is not ready yet" rather
+  than doing nothing. An upscale job that throws keeps its message in the Upscale panel
+  (`upscaleError`, `role="alert"`) through `describeUpscaleFailure` — an unconfigured model base, a
+  model host's HTTP status, a worker that did not start or a network failure each get a sentence a
+  visitor can act on; an unrecognised error keeps its own text.
+- **Fatal GPU errors** (no adapter, device or context lost, failed boot — `isFatalGpuError`) are the
+  `GpuErrorOverlay` modal (`role="alertdialog"`, focus moved into it) and `AppUI` makes the rest of
+  the page `inert` behind it; a refused pipeline is only a notice.
+- **Keyboard**: DOM order is tab order, so `AppUI` renders the panel, the banner row, the stage,
+  the bars, the timeline and the previews in reading order. The global Space = pause shortcut skips a focused
+  button, link or summary (`hooks/keyboardTargets.ts`) — it used to `preventDefault()` there and
+  so blocked Space on every button.
+- **Canvas resolution**: the backing store is the canvas's CSS size × `devicePixelRatio`
+  (`useCanvasResize`), verified at DPR 1 and 2 by `e2e/canvas-dpr.spec.ts`. There is no cap, on
+  purpose: the canvas is square-fitted to the stage and no taller than 0.95 × the window, so the
+  largest side is `0.95 × innerHeight × DPR` — it takes a window taller than ~8600 device pixels
+  to pass an 8192 `maxTextureDimension2D`.
+- **Metadata**: `index.html` carries a description, Open Graph and Twitter tags; the preview is
+  `public/social-preview.png` (1200×630, a capture of the app's output), at the production URL —
+  `src/indexHtmlMeta.test.ts` guards the set. The Playfair Display webfont still loads from the
+  Google Fonts CDN (`display=swap`, serif fallback, so text shows at once); self-hosting it
+  (`@fontsource/playfair-display`) would remove that third-party request.
+- **Frame goldens** (`e2e/__golden__`) pin the renderer at a canvas size, and the canvas follows
+  the chrome, so the specs that read them call `hideChromeForFrameGoldens` (collapses the chrome's
+  grid tracks; the stage is the window, the size the goldens were captured at). The layout has its
+  own audit; the goldens stay about the renderer.
+- **Evidence**: `e2e/layout-audit.spec.ts` (six viewports × the panel open and closed × every renderer
+  session: no hidden or overlapping control, no clipped text, no horizontal scroll, ≥ 24 px, named)
+  using `e2e/helpers/layoutAudit.ts`; `e2e/load-states.spec.ts` (each state of the issue's list, with
+  `STATES_OUT=<dir>` writing screenshots). `LAYOUT_AUDIT_OUT=<dir>` does the same for the audit.
+
 ### Video Export
 
 `src/engine/videoExport/` renders offline frames (independent of the live canvas/animation loop) to produce a WebM or MP4 export at a configurable duration, FPS, resolution scale, and pass mode (composite/tracers/layers). Prefers WebCodecs + mediabunny when available; falls back to MediaRecorder. Driven by `useVideoExport.ts` + `ExportPanel.tsx`. See `docs/VIDEO_EXPORT.md`.
@@ -424,7 +530,7 @@ The facade dispatches three ops: `image-analysis` (above), `coincidence` (the tr
 
 A pinned `prefer` (`'webgpu' | 'wasm' | 'ts'`) never slides to another lane — parity tests depend on that. Failures are never silent: `runJob` returns `{ ok: false, reason, attempts }` recording why every candidate declined or threw.
 
-**Device policy**: the WebGPU lane **adopts** the renderer-owned `GPUDevice` from `RendererOrchestrator`. It must never call `requestAdapter`/`requestDevice`. `useClassificationMask` registers the orchestrator's existing lane instance (`GpuImageAnalysis.backend`) rather than constructing a second one, so pipelines, staging buffers, and the reused mask texture stay shared — repeated image loads do not grow VRAM.
+**Device policy**: the WebGPU lane **adopts** the renderer-owned `GPUDevice` from `RendererOrchestrator`. It must never call `requestAdapter`/`requestDevice`. `useClassificationMask` registers the orchestrator's existing lane instance (`GpuImageAnalysis.backend`) rather than constructing a second one, so pipelines and staging buffers stay shared. Each analysis returns a **new** mask texture that the caller owns: `RenderService` destroys the mask it replaces only after every slot has swapped to the new one, and destroys a stale analysis's mask (the image changed, a newer analysis started, the renderer was torn down) without binding it. The lane is split into `webgpuAnalysis.ts`, `webgpuCoincidence.ts` and `webgpuMotion.ts` behind the `WebGpuChoreBackend` facade.
 
 **Breadcrumbs are per-op.** `window.gpuChoreBackend` / `window.gpuChoreReason` record the lane that served the last load-time analysis; `window.motionFieldBackend` / `window.motionFieldReason` do the same for `motion-field`, which runs on the render loop's cadence and would otherwise stamp over the analysis crumb dozens of times a second. `window.motionFieldEnergy` carries the field's mean magnitude — the only number that crosses back to the CPU on the WebGPU lane. `window.motionFieldHasFlow` says whether the field's `gb` channels carry a solved velocity (Stage 2) or the zero vector (Stage 1), and `window.motionFieldFlow` carries the mean velocity over moving cells on the CPU lanes.
 
@@ -544,7 +650,7 @@ The `avgLuminance` uniform is computed automatically when an image loads — pre
 
 ### State & Animation Loop (`App.tsx`)
 
-**Frame clock (`engine/frame/FrameClock.ts`).** There is exactly one `requestAnimationFrame` loop. Every per-frame subsystem registers a task on the app's `FrameClock` (`refs.frameClockRef`), which runs the phases in a fixed order each tick: **input** (`useReactiveInput`'s `audio-input`: sample the analyser and derive `reactiveModRef`) → **sources** (`useLiveSource`'s `live-source-upload`) → **modulate** (`useAnimationLoop`'s `animation-angles`: the fps throttle and the angle clock) → **render** (`main-render` for the canvas and compare slot B; `xr-render` while immersive) → **telemetry** (`render-telemetry`, `audio-meters`; each throttles itself). Anything a later phase reads is written in an earlier phase — never rely on registration order within a phase. A subsystem that is off **unregisters** (reactive input with audio off, no live source, export in progress) instead of spinning as a no-op; with nothing registered the clock requests no frames. While an XR session presents, `WebXrPresenter.enter(clock)` swaps the clock onto the session's frame loop (`xrSessionScheduler`), so every output shares the headset's tick. Video export puts the clock in **offline** mode (`enterOffline`) and `step`s it once per exported frame with `dt = 1000 / fps`, its own `render` task awaited in place of the canvas — the same phases, in the same order, as live. `e2e/frame-clock.spec.ts` asserts one rAF callback per frame (idle and with reactive input on).
+**Frame clock (`engine/frame/FrameClock.ts`).** There is exactly one `requestAnimationFrame` loop per thread: the page's, and on the worker transport the render worker's, which runs the render service's tasks (see *Render transport*). Every per-frame subsystem registers a task on the app's `FrameClock` (`refs.frameClockRef`), which runs the phases in a fixed order each tick: **input** (`useReactiveInput`'s `audio-input`: sample the analyser and derive `reactiveModRef`) → **sources** (`useLiveSource`'s `live-source-upload`) → **modulate** (the render service's `animation-angles`: the fps throttle and the angle clock) → **render** (`main-render` for the canvas and compare slot B; `xr-render` while immersive) → **telemetry** (`render-telemetry`, `audio-meters`; each throttles itself). On the worker transport `animation-angles` / `main-render` / `render-telemetry` tick on the worker's clock, and the page's carries `useAnimationLoop`'s `reactive-forward` (**sources**) to hand them the reactive modulation. Anything a later phase reads is written in an earlier phase — never rely on registration order within a phase. A subsystem that is off **unregisters** (reactive input with audio off, no live source, export in progress) instead of spinning as a no-op; with nothing registered the clock requests no frames. While an XR session presents, `WebXrPresenter.enter(clock)` swaps the clock onto the session's frame loop (`xrSessionScheduler`), so every output shares the headset's tick. Video export puts the clock in **offline** mode (`enterOffline`) and `step`s it once per exported frame with `dt = 1000 / fps`, its own `render` task awaited in place of the canvas — the same phases, in the same order, as live. `e2e/frame-clock.spec.ts` asserts one rAF callback per frame (idle and with reactive input on), on WebGL and on both WebGPU transports.
 
 - Default layer spin rates: `[130, 230, 330]` (normalized degrees; wall-clock °/s = value × 30). FPS only changes sampling density — not angular speed.
 - Default FPS: 30.
@@ -567,11 +673,12 @@ Edit `public/images.json` to change the image list:
 
 - **Linting**: ESLint v9 flat config (`eslint.config.js`). Extends `@eslint/js/recommended`, `typescript-eslint/recommended`, `react-hooks/flat/recommended`, and `react-refresh/vite`, plus four type-aware rules (`parserOptions.projectService`, so every linted file must belong to one of the tsconfig projects): `no-floating-promises`, `no-misused-promises`, `await-thenable`, and `switch-exhaustiveness-check`. GPU lifecycle is promise-shaped (`requestDevice`, `mapAsync`, `onSubmittedWorkDone`, `device.lost`), and a dropped promise is a dropped error — mark a deliberate fire-and-forget with `void`. An async handler a component calls from a DOM event is typed `() => Promise<void>` in its props and voided at the DOM edge (`onClick={() => void onExportVideo()}`), not wrapped in `buildOverlayProps.ts` (that would break reference stability), and must catch and report its own errors.
 - **Dead code**: `knip` (`knip.json`, CI `web` job) fails on unused files, exports, dependencies and duplicate exports. Tests count as users. Entries beyond what its Vite/Vitest/Playwright plugins find: `scripts/*.mjs` and `src/engine/compute/chores/index.ts` (the `gpu-chores` public surface sibling apps import, so its exports are not checked). Exported types used in their own file are allowed; values are not — drop the `export` instead. An intentional second name for one value (the `*_WGSL` / `*_GLSL` literal aliases) is tagged `@alias`.
-- **TypeScript**: Strict mode is enabled, plus `noImplicitOverride` and `noUncheckedIndexedAccess` in `tsconfig.app.json`. For an index the compiler cannot prove in range, prefer restructuring (iterate entries, a tuple type) or a real guard; use `!` only when the index is in range by construction, and keep guards out of hot per-pixel loops. Three project references are used:
-  - `tsconfig.app.json` — compiles `src/`, includes `vite/client` and `@webgpu/types`.
+- **TypeScript**: Strict mode is enabled, plus `noImplicitOverride` and `noUncheckedIndexedAccess` in `tsconfig.app.json`. For an index the compiler cannot prove in range, prefer restructuring (iterate entries, a tuple type) or a real guard; use `!` only when the index is in range by construction, and keep guards out of hot per-pixel loops. Four project references are used:
+  - `tsconfig.app.json` — compiles `src/` except `src/headless/`, includes `vite/client` and `@webgpu/types`.
+  - `tsconfig.headless.json` — compiles `src/headless/` (and what it imports) with `@types/node` added: the Node-only renderer and CLI, so browser code never sees Node globals.
   - `tsconfig.node.json` — compiles `vite.config.ts` and `vitest.config.ts`, includes `@types/node`.
   - `tsconfig.e2e.json` — type-checks `e2e/` and `playwright.config.ts` (Playwright itself only strips types), so a spec reading a renamed breadcrumb fails `tsc -b`.
-- **Breadcrumbs**: every `window.*` breadcrumb is declared once, in `ChromashiftDiagnostics` (`src/engine/diagnostics.ts`), and the `Window` type is augmented from it. Publish with `publishDiagnostic(key, value)` / `publishDiagnostics({…})` (no-ops without a `window`, so no guard is needed); never cast `window` to add a field. A new breadcrumb must also be listed in `DIAGNOSTIC_KEYS` (the build fails until it is), and `diagnostics.test.ts` fails on a cast, a direct `window.<key> =` assignment or a `declare global` `Window` block anywhere else in `src/`. Specs read them as plain `window.x` inside `page.evaluate` (typed) or through `e2e/helpers/diagnostics.ts` (`readDiagnostic`, `waitForDiagnostic`). Test-only globals a spec installs itself (`__longTasks`, `__readMainCanvasFrame`) are declared in that spec.
+- **Breadcrumbs**: every `window.*` breadcrumb is declared once, in `ChromashiftDiagnostics` (`src/engine/diagnostics.ts`), and the `Window` type is augmented from it. Publish with `publishDiagnostic(key, value)` / `publishDiagnostics({…})` (no-ops without a `window`, so no guard is needed); never cast `window` to add a field. A new breadcrumb must also be listed in `DIAGNOSTIC_KEYS` (the build fails until it is), and `diagnostics.test.ts` fails on a cast, a direct `window.<key> =` assignment or a `declare global` `Window` block anywhere else in `src/`. Specs read them as plain `window.x` inside `page.evaluate` (typed) or through `e2e/helpers/diagnostics.ts` (`readDiagnostic`, `waitForDiagnostic`). Test-only globals a spec installs itself (`__longTasks`, `__e2eStall`) are declared in that spec.
 - **Styling**: Tailwind CSS utility classes are used inline in JSX. Custom gold/glass theme variables and animations live in `src/index.css`.
 - **File naming**: PascalCase for components and engine classes (`App.tsx`, `WebGPURenderer.ts`), camelCase for utilities and hooks.
 - **Imports**: `type` imports are used where appropriate (`verbatimModuleSyntax` is enabled).
@@ -582,11 +689,14 @@ Chromashift has three test tiers. CI runs them on every push/PR: `.github/workfl
 
 | Tier | Command | Scope |
 |------|---------|-------|
-| **Vitest** | `npm test` | Unit tests in `src/**/*.test.ts` — math (`decay`, `rotation`, `bandClassification`), state (`serializeSettings`, `settingsSchema`, a `fast-check` property test over `deserializeSettings`, `presetUrl`), engine (`blendModes`, `adapter` / `canvasConfig` / `gpuErrors` / `gpuOptions` (GPU bootstrap), `goldenMask`, `kioskMode`, `compareViews`, `GpuTimestampProfiler`, `colorProfile`, `colorProfileLibrary`, `buildRendererState`, video export, reactive modulation) |
-| **Vitest (DOM)** | `npm test` | `src/**/*.dom.test.tsx` only, on happy-dom through React Testing Library (vitest project `dom`; everything else stays on the `node` project, so an engine test cannot lean on a DOM by accident). `src/test/renderAppHook.tsx` renders a hook under the real ref bundle and store, so a test drives it with real actions and reads real state back. Per-frame hooks are stepped deterministically with the frame clock's offline mode (`frameClockRef.current.enterOffline()` + `step(dt)`). Covered: `useAnimationLoop`, `useReactiveInput` (mic and MIDI classes faked), `useKioskMode`, `usePresets`. `npm run test:coverage` adds a v8 coverage report |
-| **Playwright** | `npm run test:e2e` | E2E specs under `e2e/`. **`chromium` project** (`npm run test:e2e:webgl`): WebGL smoke (`smoke.spec.ts`), preset URL hydration (`preset-url.spec.ts`), kiosk (`kiosk.spec.ts`), viewport transforms (`viewport-transforms.spec.ts`), colour profiles (`color-profiles.spec.ts`), corpus browser windowing/search/manifest caching (`corpus-browser.spec.ts`), WebGPU hard-fail policy (`webgpu-hard-fail.spec.ts`), the WASM engine loading on the page and in both workers (`wasm-engine.spec.ts`, `window.wasmEngineState` / `wasmEngineWorkers`). **`chromium-webgpu` project** (`npm run test:e2e:webgpu`, `--enable-unsafe-webgpu`): WebGPU smoke (`webgpu-smoke.spec.ts`), compare dual/swipe/quad (`compare-*.spec.ts`), v2 compare preset URL (`preset-compare.spec.ts`), export readback on a forced `bgra8unorm` canvas (`webgpu-bgra-export.spec.ts`; run with `--workers=1`), **Retry GPU** after a simulated `device.destroy()` loss (`webgpu-device-loss.spec.ts`). **`firefox` / `webkit` projects** (`npm run test:e2e:browsers`): `webgpu-smoke.spec.ts` + `graph-executor.spec.ts` on each browser's own WebGPU. A test skips only when the build has no `navigator.gpu` (`webgpuProbe.stage`), and the SwiftShader frame goldens become a content check. Opt-in screenshot specs: `opacity-test.spec.ts`, `renderer-parity.spec.ts` (`RECORD_SCREENSHOTS=1`). Install browsers once: `npx playwright install --with-deps chromium` |
+| **Vitest** | `npm test` | Unit tests in `src/**/*.test.ts` — math (`decay`, `rotation`, `bandClassification`), state (`serializeSettings`, `settingsSchema`, a `fast-check` property test over `deserializeSettings`, `presetUrl`), engine (`blendModes`, `adapter` / `canvasConfig` / `gpuErrors` / `gpuOptions` (GPU bootstrap), `render/` (`transport`, `RenderHost` over a scripted worker, `RenderService` on fake deps), `goldenMask`, `kioskMode`, `compareViews`, `GpuTimestampProfiler`, `colorProfile`, `colorProfileLibrary`, `buildRendererState`, video export, reactive modulation) |
+| **Vitest (DOM)** | `npm test` | `src/**/*.dom.test.tsx` only, on happy-dom through React Testing Library (vitest project `dom`; everything else stays on the `node` project, so an engine test cannot lean on a DOM by accident). `src/test/renderAppHook.tsx` renders a hook under the real ref bundle and store, so a test drives it with real actions and reads real state back. Per-frame hooks are stepped deterministically with the frame clock's offline mode (`frameClockRef.current.enterOffline()` + `step(dt)`). Covered: `useAnimationLoop` (through an in-process `RenderHost`, the main transport, booted on a fake orchestrator), `useReactiveInput` (mic and MIDI classes faked), `useKioskMode`, `usePresets`. `npm run test:coverage` adds a v8 coverage report |
+| **Playwright** | `npm run test:e2e` | E2E specs under `e2e/`. **`chromium` project** (`npm run test:e2e:webgl`): WebGL smoke (`smoke.spec.ts`), preset URL hydration (`preset-url.spec.ts`), kiosk (`kiosk.spec.ts`), viewport transforms (`viewport-transforms.spec.ts`), colour profiles (`color-profiles.spec.ts`), corpus browser windowing/search/manifest caching (`corpus-browser.spec.ts`), the layout audit at six viewports (`layout-audit.spec.ts`; also run in `chromium-webgpu`), the load / error states (`load-states.spec.ts`), the panel's collapse and telemetry opt-in (`chrome-controls.spec.ts`), canvas resolution at DPR 1 and 2 (`canvas-dpr.spec.ts`; also in `chromium-webgpu`), WebGPU hard-fail policy (`webgpu-hard-fail.spec.ts`), the WASM engine loading on the page and in both workers (`wasm-engine.spec.ts`, `window.wasmEngineState` / `wasmEngineWorkers`). **`chromium-webgpu` project** (`npm run test:e2e:webgpu`, `--enable-unsafe-webgpu`): WebGPU smoke (`webgpu-smoke.spec.ts`), compare dual/swipe/quad (`compare-*.spec.ts`), v2 compare preset URL (`preset-compare.spec.ts`), export readback on a forced `bgra8unorm` canvas (`webgpu-bgra-export.spec.ts`; run with `--workers=1`), **Retry GPU** after a simulated loss on both render transports (`webgpu-device-loss.spec.ts`), the render transport — its choice, the Diagnostics readout, a stalled main thread dropping no worker frames (`render-transport.spec.ts`) — and the same video file from both transports (`video-export-transport.spec.ts`); `frame-clock.spec.ts` and `render-churn.spec.ts` run here on both WebGPU transports and in `chromium` on WebGL. **`firefox` / `webkit` projects** (`npm run test:e2e:browsers`): `webgpu-smoke.spec.ts` + `graph-executor.spec.ts` on each browser's own WebGPU. A test skips only when the build has no `navigator.gpu` (`webgpuProbe.stage`), and the SwiftShader frame goldens become a content check. Opt-in screenshot specs: `opacity-test.spec.ts`, `renderer-parity.spec.ts` (`RECORD_SCREENSHOTS=1`). Install browsers once: `npx playwright install --with-deps chromium` |
+| **Release smoke** | `npm run release:smoke -- [<base-url>]` | `e2e/release/` under `playwright.release.config.ts` (projects `release-webgpu`, `release-webgl`, opt-in `release-upscale`): every core flow against `vite preview` or **any deployed URL** (no server for a remote one), behind a gate that fails on any console error, page error, failed request, HTTP >= 400, redirect or wrong Content-Type, with per-scenario allowlist entries that need a reason; asserts the live `version.json` is the expected clean SHA. `npm run release:report` turns a run into the State of the App report. See [docs/RELEASE_SMOKE.md](docs/RELEASE_SMOKE.md) |
+| **Vitest (GPU)** | `npm run test:gpu` | `src/**/*.gpu.test.ts` (vitest project `gpu`, opt-in via `CHROMASHIFT_GPU_TESTS=1`, so `npm test` needs no Vulkan): the real renderer in Node on Dawn's `webgpu` package. The **canonical pixel goldens** (`src/headless/__golden__/`: the default graph at 1/3/7/10 layers and every starter / shape preset, pixelmatch at the E2E tolerance) and the browser's `e2e/__golden__` frames reproduced byte-for-byte, both on Playwright Chromium's SwiftShader Vulkan; a boot-and-draw check on the system driver (lavapipe on CI). See `docs/HEADLESS.md` |
 | **C++ host** | `npm run test:cpp` | `cpp/tests/test_engine.cpp` via `g++` — band ladder vs the original linear scan, bulk-kernel/single-pixel parity, luminance, decay and motion-flow math against the engine's scalar path; no Emscripten required |
 | **C++ SIMD128** | `npm run test:cpp:simd` | The same suite built with `em++ -msimd128` and run under Node — the code the browser runs — then `cpp/tests/simd_parity.cpp`: the SIMD engine and a `CS_FORCE_SCALAR` copy linked into one module and compared **bit for bit** on every kernel, at odd sizes and on NaN/denormal/extreme inputs. Needs emsdk |
+| **C++ sanitizers** | `npm run test:cpp:asan`, `npm run test:cpp:simd:asan` | The suite under ASan + UBSan, scalar (host g++) and SIMD128 (`em++ -fsanitize`, under Node — the host build never compiles a `CS_HAS_SIMD` block). Built with `-fno-sanitize-recover=all`, so the first finding fails the run (UBSan's default is to print and exit 0). `make -C cpp test-sanitizer-selftest` and the self-test inside `test-simd-asan` prove each sanitizer aborts on a deliberate signed overflow / heap overflow / out-of-bounds `v128` load. CI: `wasm.yml`'s `sanitizers` job, on engine changes and nightly |
 | **WASM perf gate** | `npm run bench:wasm -- --assert` | Runs every bulk kernel of the committed `public/chromashift_engine.wasm` over a deterministic 3841×2161 golden image (odd on purpose, so the scalar tails run) and fails below the throughput floors in `public/wasm-benchmark-core.mjs` — catches a silent loss of the SIMD128 path — and checks both mask kernels against the scalar `classifyPixel` export. Same image and floors as `/wasm-benchmark.html` |
 
 ### CI job matrix
@@ -594,11 +704,14 @@ Chromashift has three test tiers. CI runs them on every push/PR: `.github/workfl
 | Job | What it runs |
 |-----|----------------|
 | `guard` | Blocks `dist/` and accidental secrets in PR diffs |
-| `web` | `npm run lint`, `npm run knip`, `npx tsc -b`, `npm run build` |
+| `web` | `npm run lint`, `npm run knip`, `npx tsc -b`, `npm run build`. Every job runs on `ubuntu-24.04` (not `ubuntu-latest`: the image moving to 26.04 broke Playwright's browser install, #268) with Node from `.nvmrc` |
 | `unit` | `npm run test:coverage` (Vitest + v8 coverage): the totals go to the job summary (`scripts/coverage-summary.mjs`) and the HTML report is the `coverage-html` artifact. Reported, not gated — no threshold yet |
 | `shaders` | `node scripts/validate-shaders.mjs --require-glslang`: dumps every WGSL/GLSL variant (`shaderBindings.test.ts`), then `naga` + `glslangValidator` (naga-cli pinned and cached) |
 | `e2e` | `npx playwright test --project=chromium` (WebGL smoke, preset URL, kiosk) |
+| `e2e-preview` | `npm run build`, then `PW_SERVER=preview npx playwright test --project=chromium-preview`: the WebGL smoke and the WASM engine spec against `vite preview`, so the minified bundles, the closure-compiled glue, the ES-module worker chunks and `base: './'` are loaded by a browser (the other E2E jobs use the dev server) |
+| `release-smoke` | `npm run build`, then `npm run release:smoke -- --stub-corpus --report` against `vite preview` (remote corpus images answered locally): every core flow in WebGPU (SwiftShader) and WebGL behind the console/network gate. The Deploy workflow runs the same suite (plus the upscalers, on staging) against the URL it just deployed |
 | `e2e-webgpu` | `npx playwright test --project=chromium-webgpu` (`--enable-unsafe-webgpu` + SwiftShader Vulkan) |
+| `headless` | Mesa lavapipe + ffmpeg + Playwright Chromium (for its SwiftShader ICD), `npm run test:gpu`, then the CLI smoke: a 90-frame `examples/cr0p.json` `.mp4` (frame count checked with ffprobe) and a still, uploaded as the `headless-out` artifact |
 | `e2e-webgpu-browsers` | **Non-blocking** (`continue-on-error`, until green twice): `npx playwright test --project=firefox` on `windows-latest`, `--project=webkit` on `macos-latest`, each where the browser ships WebGPU |
 
 `ci.yml` has no C++ job. The engine is built and tested by **`wasm.yml`** alone, on any change to `cpp/**`, `shared/*.json`, `scripts/codegen-*.mjs`, the bench, or the committed artifacts:
@@ -606,38 +719,56 @@ Chromashift has three test tiers. CI runs them on every push/PR: `.github/workfl
 | Job (`wasm.yml`) | What it runs |
 |-----|----------------|
 | `host-tests` | `npm run test:cpp:werror` (g++, no emsdk) |
+| `sanitizers` | `make -C cpp test-sanitizer-selftest`, `npm run test:cpp:asan`, then (with the pinned emsdk) `npm run test:cpp:simd:asan`. Also runs nightly (`schedule`), as does the whole workflow |
 | `wasm` | installs the emsdk pinned in `cpp/emsdk.version` + `make -C cpp check` (pin) + `make -C cpp verify-exports` + `npm run test:cpp:simd` (`-Werror`) + `make -C cpp compile-commands` and `npm run check:compile-commands -- --require-wasm` (every `cpp/**/*.cpp` is a database entry; engine entries are wasm32 + `-msimd128` + `-ffp-contract=off`) + `npm run build:wasm:force` + `npm run bench:wasm -- --assert` + fails if `public/chromashift_engine.{js,wasm}` or `cpp/*_table.h` differ from the clean rebuild |
 
 WebGPU E2E runs in the `chromium-webgpu` Playwright project with
 `--enable-unsafe-webgpu` plus the SwiftShader Vulkan flags (see
 `playwright.config.ts`): without them headless Chromium cannot allocate the canvas
 swap chain on a GPU-less runner and destroys the device, so every frame is black.
+`playwright.config.ts` takes the app's port from `PW_PORT` (default 5173) and starts the server with `--strictPort`, so a port another app holds is an error, not the app under test; reusing an already-running server is opt-in (`PW_REUSE_SERVER=1`). `PW_SERVER=preview` serves `dist/` with `vite preview` (after `npm run build`) and runs only the `chromium-preview` project.
+
 Compare WebGPU frames with `e2e/helpers/gpuCanvasReadback.ts`, which reads the
-swap-chain texture back, not with a page screenshot. For local WebGPU validation,
+presented canvas texture back through `window.__renderDebug.readPresentedFrame` —
+on either render transport — not with a page screenshot. For local WebGPU validation,
 use Chrome with `?renderer=webgpu`. The WebGL project is the named diagnostic
 lane (`?renderer=webgl`) when WebGPU is unavailable in a headless environment.
 
 ## Deployment Process
 
-A Python script (`deploy.py` at repo root) handles deployment:
+Releases follow **[docs/RELEASE.md](docs/RELEASE.md)** (#272): a `v*` tag runs the Release workflow
+(clean build, GitHub release with `chromashift-<tag>.tar.gz` + `SHA256SUMS`), and the Deploy workflow ships
+those bytes, never a rebuild. `deploy.py` (repo root) does the upload:
 
 ```bash
-npm run build
 pip install -r requirements-deploy.txt
 export DEPLOY_USER=… DEPLOY_KEY=~/.ssh/id_ed25519   # or DEPLOY_PASS for password fallback
-python deploy.py              # clean remote + upload (default)
-python deploy.py --dry-run    # preview deletions/uploads only
-python deploy.py --no-clean   # skip remote wipe
+python deploy.py                         # dist/ to staging (default)
+python deploy.py --target production --dist <unpacked release>/dist
+python deploy.py --list | --rollback [<release>] | --dry-run
 ```
 
-- It uses **Paramiko/SFTP** to recursively upload the `dist/` directory.
-- Target server: `1ink.us` (port 22) — override with `DEPLOY_HOST` / `DEPLOY_PORT`.
-- Remote path: `test.1ink.us/chromashift` — override with `DEPLOY_REMOTE_DIR`.
-- **Auth**: SSH key via `DEPLOY_KEY` or `SSH_AUTH_SOCK` (preferred); `DEPLOY_PASS` password fallback.
-- **Safety**: refuses `CHANGEME` / missing credentials; `--dry-run` lists changes without mutating remote;
-  default cleans remote before upload (`--no-clean` to skip).
-- **CI**: manual [Deploy workflow](.github/workflows/deploy.yml) (`workflow_dispatch`) with
-  `DEPLOY_USER` + `DEPLOY_KEY` GitHub secrets.
+- **Paramiko/SFTP** to `1ink.us` (port 22) — override with `DEPLOY_HOST` / `DEPLOY_PORT`.
+- Targets: `staging` → `test.1ink.us/chromashift-staging` (<https://test.1ink.us/chromashift-staging/>, the release gate),
+  `production` → `test.1ink.us/chromashift`. `DEPLOY_REMOTE_DIR` replaces the path.
+- **Releases**: the site path is a symlink to `~/chromashift-releases/<target>/<UTC time>-<sha12>/` (outside the web root).
+  A deploy uploads to `<release>.partial` (`index.html` last), renames it, then swaps the symlink with one SFTP
+  `posix-rename`, so every request sees the old release or the new one. The live release and 3 others are kept;
+  `--rollback` repoints the symlink. A site that is still a plain directory is adopted into the store on the first deploy.
+  `tests/test_deploy.py` (CI job `deploy-script`) covers this against a fake SFTP.
+- **Auth**: only from the environment / CI secrets, never a tracked file. `DEPLOY_USER` is required; then SSH key via
+  `DEPLOY_KEY` or `SSH_AUTH_SOCK` (preferred), `DEPLOY_PASS` password fallback.
+- **Build stamp**: `dist/version.json` (`{ sha, dirty, builtAt }`, `vite.config.ts`) and `window.chromashiftBuild` say which commit a page is.
+- **`public/.htaccess`** ships in `dist/` (each release is a fresh directory): `DirectoryIndex index.html`, `Options -Indexes`,
+  the `.wasm`/`.js` MIME types and the COOP/COEP/CORP headers `vite preview` also sends. It unsets the docroot
+  `.htaccess`'s copies first, or Apache sends each header twice.
+- **CI**: [Release workflow](.github/workflows/release.yml) on `v*` tags; a final tag on a commit with a published RC
+  re-attaches the RC's artifact. Manual [Deploy workflow](.github/workflows/deploy.yml) (`target`, `action` deploy/rollback,
+  `release`) with `DEPLOY_USER` + `DEPLOY_KEY` repository secrets: checks the artifact against `SHA256SUMS` and the tag
+  commit, deploys, runs `verify-deploy.mjs` (root URL, every file's MIME type and bytes, headers, `version.json`) and the
+  release smoke.
+- **Not in `dist/`**: `e2e-fixture.png`, `wasm-benchmark.html`, `wasm-benchmark-core.mjs` live in `public/` for the dev server,
+  E2E specs and `bench:wasm`; `vite.config.ts` drops them from the build and `check:dist` enforces it.
 
 ## Browser Requirements
 
@@ -651,6 +782,10 @@ Chromashift layers four independent capability checks:
 | **ORT (onnxruntime-web)** | Optional waifu2x upscaling (`nunif.worker.ts`) | Any WebGPU/WebGL2 browser; loaded lazily only when "Upscale" is clicked | Real-ESRGAN/Real-CUGAN via TF.js (`upscaler.worker.ts`) covers the other upscale path |
 
 Safari and Firefox draw the same frame on WebGPU as Chrome (#228). A `bgra8unorm` preferred format, a missing `timestamp-query` and lower limits are each handled, and nothing compatibility mode withholds is used by the graph. If a graph ever needs something, it is refused by capability name (`unsupported-capability`), never drawn black; see `docs/gpu-bootstrap.md` § *Compatibility mode* for the audit. Playwright's `firefox` / `webkit` projects cover them, non-blocking. `?renderer=webgl` stays a diagnostic / XR backend, not a browser workaround.
+
+Outside a browser, the headless renderer (`bin/chromashift`, `npm run test:gpu`) needs Node 22 and a
+Vulkan driver: a GPU, or Mesa's lavapipe on a GPU-less box (`mesa-vulkan-drivers`). `ffmpeg` is optional.
+See `docs/HEADLESS.md`.
 
 See `docs/gpu-bootstrap.md` (WebGPU/WebGL matrix), `docs/wasm-engine.md` (SIMD build/browser
 support), and the Upscaler section above (ORT vs TF.js) for the full detail behind this table.

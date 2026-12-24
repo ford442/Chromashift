@@ -64,11 +64,16 @@ export function paramSpec(path: ParamPath): ParamSpec {
   return { path, ...specFor(path) };
 }
 
-/** Slider bounds for any numeric setting. An `angle` slider stops one step short of the wrap. */
-export function sliderProps(path: NumericSettingPath): { min: number; max: number; step: number } {
+/**
+ * Slider bounds for any numeric setting, and its accessible name (#270): the
+ * schema already labels every numeric leaf, so a panel that spreads these props
+ * gets a named slider without repeating the label. An `angle` slider stops one
+ * step short of the wrap.
+ */
+export function sliderProps(path: NumericSettingPath): { min: number; max: number; step: number; 'aria-label': string } {
   const spec = specFor(path);
   const step = spec.step ?? (spec.discrete ? 1 : 0.01);
-  return { min: spec.min, max: spec.curve === 'angle' ? spec.max - step : spec.max, step };
+  return { min: spec.min, max: spec.curve === 'angle' ? spec.max - step : spec.max, step, 'aria-label': spec.label };
 }
 
 /**
@@ -103,14 +108,16 @@ function setIn(container: unknown, keys: readonly string[], value: number): unkn
   const [key, ...rest] = keys;
   if (key === undefined) return container;
   if (Array.isArray(container)) {
+    // `Array.isArray` narrows `unknown` to `any[]`; keep the elements `unknown`.
+    const items: unknown[] = container;
     const index = Number(key);
     // Writes past the end are dropped rather than growing the array behind
     // `layers.count`'s back — a binding for layer 7 in a 3-layer session must
     // not resize the session.
-    if (!Number.isInteger(index) || index < 0 || index >= container.length) return container;
-    const next = rest.length ? setIn(container[index], rest, value) : value;
-    if (Object.is(next, container[index])) return container;
-    const copy = [...container];
+    if (!Number.isInteger(index) || index < 0 || index >= items.length) return container;
+    const next = rest.length ? setIn(items[index], rest, value) : value;
+    if (Object.is(next, items[index])) return container;
+    const copy = [...items];
     copy[index] = next;
     return copy;
   }

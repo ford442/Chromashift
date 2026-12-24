@@ -15,7 +15,7 @@ permissions:
 jobs:
   guard:
     name: PR diff guard
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v4
@@ -30,14 +30,14 @@ jobs:
 
   web:
     name: Lint, typecheck, build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [guard]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
       - run: npm run lint
@@ -46,7 +46,7 @@ jobs:
 
   shaders:
     name: Shader validation (naga, glslang)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [guard]
     timeout-minutes: 15
     env:
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
       - uses: actions/cache@v4
         id: naga-cache
@@ -72,16 +72,30 @@ jobs:
       # and validates each one: the WGSL validator Node cannot run otherwise.
       - run: node scripts/validate-shaders.mjs --require-glslang
 
+  deploy-script:
+    name: Deploy script tests (deploy.py)
+    runs-on: ubuntu-24.04
+    needs: [guard]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-deploy.txt
+      # Release, swap, prune and rollback against a fake SFTP on the runner's disk.
+      - run: python -m unittest discover -s tests -p 'test_*.py' -v
+
   unit:
     name: Unit tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [guard]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
       # Coverage is reported, not gated (#226): no threshold yet.
@@ -98,14 +112,14 @@ jobs:
 
   e2e:
     name: Playwright E2E (WebGL)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [web]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
       - uses: actions/cache@v4
         id: playwright-cache
@@ -120,16 +134,91 @@ jobs:
         env:
           CI: true
 
-  e2e-webgpu:
-    name: Playwright E2E (WebGPU)
-    runs-on: ubuntu-latest
+  # The dev server serves unbundled source at base `/`; every other E2E job runs
+  # against it. This one serves the production build with `vite preview`, so the
+  # minified bundles, the closure-compiled WASM glue, the ES-module worker chunks
+  # and `base: './'` are loaded by a browser at least once per PR. See
+  # `PREVIEW_PROJECTS` in playwright.config.ts for what it runs.
+  e2e-preview:
+    name: Playwright smoke (production build, vite preview)
+    runs-on: ubuntu-24.04
     needs: [web]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Run the smoke against vite preview
+        run: npx playwright test --project=chromium-preview
+        env:
+          CI: true
+          PW_SERVER: preview
+
+  # The release smoke suite (#269) against the production build under `vite preview`:
+  # every core flow, in WebGPU (SwiftShader) and WebGL, behind a gate that fails on any
+  # console error, page error, failed request, HTTP >= 400 or redirect. The remote
+  # corpus images are answered locally (--stub-corpus) so a PR does not depend on a
+  # third-party host; the deploy workflow runs the same suite against the real site.
+  # See docs/RELEASE_SMOKE.md.
+  release-smoke:
+    name: Release smoke (production build, vite preview)
+    runs-on: ubuntu-24.04
+    needs: [web]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Release smoke
+        run: npm run release:smoke -- --stub-corpus --report
+        env:
+          CI: true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: release-smoke-results
+          path: |
+            release-results/results.json
+            release-results/gate/
+            release-results/screenshots/
+            release-results/report/
+            release-results/html/
+          retention-days: 14
+
+  e2e-webgpu:
+    name: Playwright E2E (WebGPU)
+    runs-on: ubuntu-24.04
+    needs: [web]
+    # 66 specs took ~12.5 min of a 15 min budget on 2026-12-04; #277 added the
+    # layout-audit and canvas-dpr specs (109 tests), and runner speed varies
+    # about 2x between runs (graph-executor alone took 11 min on 2026-12-20).
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
           cache: npm
       - uses: actions/cache@v4
         with:
@@ -143,11 +232,48 @@ jobs:
         env:
           CI: true
 
+  headless:
+    name: Headless renderer (Dawn)
+    runs-on: ubuntu-24.04
+    needs: [guard]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      # No GPU on the runner: Dawn draws on Mesa's lavapipe, and on the
+      # SwiftShader Vulkan beside Playwright's Chromium for the pinned goldens
+      # (docs/HEADLESS.md § Which rasterizer).
+      - name: Install Vulkan (lavapipe) and ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers ffmpeg
+      - run: npm ci
+      - name: Install Playwright Chromium (for its SwiftShader Vulkan)
+        run: npx playwright install chromium
+      - run: npm run test:gpu
+      - name: CLI smoke
+        run: |
+          npx chromashift render examples/cr0p.json --image examples/sweep.png --frames 90 --out headless-out/cr0p.mp4
+          frames=$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 headless-out/cr0p.mp4)
+          test "$frames" = 90 || { echo "expected 90 frames, got $frames"; exit 1; }
+          npx chromashift still examples/cr0p.json --image examples/sweep.png --out headless-out/cr0p.png
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('headless-out/**') != '' }}
+        with:
+          name: headless-out
+          path: headless-out/
+          retention-days: 14
+
   e2e-webgpu-browsers:
     name: Playwright E2E (WebGPU, ${{ matrix.browser }})
     runs-on: ${{ matrix.os }}
     needs: [web]
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Non-blocking until green twice (#228): a red run here does not fail CI.
     continue-on-error: true
     strategy:
@@ -165,12 +291,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
       - name: Install Playwright ${{ matrix.browser }}
         run: npx playwright install --with-deps ${{ matrix.browser }}
+      # No retries and a failure cap (#269): the job used to be cancelled at its 20
+      # minute limit with no result, because every failing test on a software
+      # adapter was retried twice at its full timeout. It is informational, so it
+      # should report the first failures promptly instead of the clock cancelling it.
+      # `--max-failures` stops the run once the browser is evidently not usable.
       - name: Run the WebGPU smoke and executor specs
-        run: npx playwright test --project=${{ matrix.browser }}
+        run: npx playwright test --project=${{ matrix.browser }} --retries=0 --max-failures=5 --reporter=list
         env:
           CI: true

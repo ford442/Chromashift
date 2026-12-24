@@ -25,6 +25,7 @@ import {
 import { MAX_LAYER_COUNT } from '../engine/graph/layerSpecs';
 import { MAIN_VIEW_MODES } from '../engine/viewModes';
 import { parseColorProfile, type ColorProfile } from '../engine/color/colorProfile';
+import { timelineSchema as buildTimelineSchema } from '../engine/timeline/decode';
 import type { MainViewMode } from '../engine/viewModes';
 import type { OverlayImageSource, ReferenceBlendMode } from '../components/overlay/types';
 import type { CompareLayoutMode, QuadLayerIndex } from '../engine/compareViews';
@@ -314,14 +315,25 @@ const compareSchema = object({
   slotB: compareSlotSchema,
 });
 
-/** The current (v8) settings payload. */
+/**
+ * `settings.timeline` (v9): a track may name any {@link ParamPath} and nothing
+ * else, and each key's value is coerced by that parameter's own leaf. Not in
+ * `slotSettingsShape`: a compare slot holds a pose, not a performance.
+ */
+const timelineSchema = nullable(buildTimelineSchema((path) => {
+  const found = numericLeafAt(path);
+  return found && found.leaf.meta.automatable ? found.leaf.schema : null;
+}));
+
+/** The current (v9) settings payload. */
 export const settingsSchema = object({
   ...slotSettingsShape,
   compare: compareSchema,
+  timeline: timelineSchema,
 });
 
 /**
- * What any supported version (v1–v8) may contain: the current payload plus the
+ * What any supported version (v1–v9) may contain: the current payload plus the
  * keys older versions wrote and the migrations in `serializeSettings.ts` move.
  */
 export const rawSettingsSchema = object({
@@ -337,6 +349,7 @@ export const rawSettingsSchema = object({
     livePreviewEnabled: ignored(),
   }),
   compare: compareSchema,
+  timeline: timelineSchema,
 });
 
 /** Serializable preset payload (excludes runtime GPU/media corpus state). */
