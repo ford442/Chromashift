@@ -52,7 +52,7 @@ export const RENDERER_STATE_DEFAULTS = {
   motionGain: DEFAULT_MOTION_GAIN,
   motionDecayBias: DEFAULT_MOTION_DECAY_BIAS,
   motionThreshold: DEFAULT_MOTION_THRESHOLD,
-  colorMode: 1,
+  colorMode: 0,
   colorProfileMode: 0,
   colorProfileLightDark: 1,
   sobelEnabled: false,
@@ -123,7 +123,7 @@ function defaultOpacities(count: number = DEFAULT_LAYER_COUNT): PerLayer<number>
 }
 
 export const DEFAULT_ANGLES: PerLayer<number> = defaultAngles();
-export const DEFAULT_FPS = 30;
+export const DEFAULT_FPS = 60;
 
 export const DEFAULT_COLLISION_STATS = {
   sampledPixels: 0,
@@ -185,7 +185,7 @@ export function createInitialState(): ChromashiftState {
       opacity: 1,
       opacities: defaultOpacities(),
       scale: 1,
-      colorMode: 1,
+      colorMode: 0,
       sobelEnabled: false,
       softCropEnabled: false,
       colorProfileId: CLASSIC_PROFILE_ID,
