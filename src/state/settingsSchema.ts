@@ -108,7 +108,7 @@ const layersSchema = object({
   // Render-target resolution: a sweep would reallocate textures every frame.
   scale: num({ min: 0.1, max: 2, step: 0.1, default: 1, unit: '×', automatable: false, label: 'Layer scale' }),
   colorMode: num({
-    min: 0, max: 3, step: 1, default: 1, integer: true, automatable: false, label: 'Spectrum',
+    min: 0, max: 3, step: 1, default: 0, integer: true, automatable: false, label: 'Spectrum',
   }),
   sobelEnabled: bool(),
   softCropEnabled: bool(),

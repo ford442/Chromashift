@@ -76,7 +76,8 @@ async function readStableCanvasFrame(page: Page, attempts = 20, gapMs = 300): Pr
 const FROZEN_SCENE = encodePresetParam({
   version: 1,
   settings: {
-    layers: { angles: [0, 40, 80], extensions: [0, 0, 0], opacity: 0.66 },
+    // The pinned frame was captured in Vivid; the session default is Fixed.
+    layers: { angles: [0, 40, 80], extensions: [0, 0, 0], opacity: 0.66, colorMode: 1 },
     tracers: { aboveDuration: 0, belowDuration: 0 },
   },
 });

@@ -65,12 +65,17 @@ export interface GoldenFrame {
  * The session defaults at `layerCount` layers, two thirds opaque — as the E2E
  * frozen scene is. Opaque layers cover the whole sweep, and in the default
  * (mixed) output everything blended under them — the below tracer, a third
- * timescale — would never reach a pixel.
+ * timescale — would never reach a pixel. Spectrum and frame rate are pinned to
+ * what the committed goldens were rendered with: tracer durations scale with
+ * `engine.fps`, so inheriting the session default would change the frame.
  */
 export function goldenState(layerCount: number): ChromashiftState {
   return chromashiftReducer(createInitialState(), {
     type: 'settings/apply',
-    settings: { layers: { count: layerCount, opacity: 0.66 } },
+    settings: {
+      layers: { count: layerCount, opacity: 0.66, colorMode: 1 },
+      engine: { fps: GOLDEN_FPS },
+    },
   });
 }
 

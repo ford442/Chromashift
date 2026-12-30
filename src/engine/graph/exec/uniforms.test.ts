@@ -63,7 +63,7 @@ describe('state → uniform values', () => {
     const fixed = minimal({ colorMode: 0 });
     expect(bandLayerUniforms(fixed, { layerIndex: 0, hasClassificationMask: true }).useMask).toBe(1);
     expect(bandLayerUniforms(fixed, { layerIndex: 0, hasClassificationMask: false }).useMask).toBe(0);
-    expect(bandLayerUniforms(minimal(), { layerIndex: 0, hasClassificationMask: true }).useMask).toBe(0);
+    expect(bandLayerUniforms(minimal({ colorMode: 1 }), { layerIndex: 0, hasClassificationMask: true }).useMask).toBe(0);
   });
 
   it('band-layer: the LUT is sampled only when a profile LUT exists and the mode asks for it', () => {

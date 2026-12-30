@@ -70,7 +70,8 @@ function frozenScene(
     settings: {
       // `opacity` is here so a test can confirm the preset arrived: the Layers
       // panel renders it as "66%", a signal that does not depend on the canvas.
-      layers: { angles: [0, 40, 80], extensions: [0, 0, 0], opacity: 0.66 },
+      // The pinned frames were captured in Vivid; the session default is Fixed.
+      layers: { angles: [0, 40, 80], extensions: [0, 0, 0], opacity: 0.66, colorMode: 1 },
       tracers: { aboveDuration: 0, belowDuration: 0, ...tracers },
       ...(viewport ? { viewport } : {}),
     },

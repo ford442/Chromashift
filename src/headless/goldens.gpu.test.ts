@@ -38,7 +38,7 @@ function frozenScene(tracers: Record<string, unknown> = {}): string {
   return JSON.stringify({
     version: 1,
     settings: {
-      layers: { angles: [0, 40, 80], extensions: [0, 0, 0], opacity: 0.66 },
+      layers: { angles: [0, 40, 80], extensions: [0, 0, 0], opacity: 0.66, colorMode: 1 },
       tracers: { aboveDuration: 0, belowDuration: 0, ...tracers },
     },
   });
