@@ -192,10 +192,11 @@ has not been built, all calls fall back silently to the TypeScript implementatio
 To build the C++ engine:
 
 ```bash
-# Install Emscripten: https://emscripten.org/docs/getting_started/downloads.html
+# Install the emsdk version pinned in cpp/emsdk.version; the build refuses any other:
+# https://emscripten.org/docs/getting_started/downloads.html
 source /path/to/emsdk/emsdk_env.sh
 npm run build:wasm          # or: cd cpp && make
-npm run check:wasm          # verify emcc is on PATH
+npm run check:wasm          # verify the active emsdk matches the pin
 npm run test:cpp            # host-side band/decay unit tests (plain g++, no emcc)
 ```
 
