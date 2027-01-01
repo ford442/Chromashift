@@ -1,7 +1,8 @@
 # Chromashift — C++ → WebAssembly Build
 #
 # Prerequisites:
-#   Emscripten SDK  https://emscripten.org/docs/getting_started/downloads.html
+#   Emscripten SDK, at exactly the version in emsdk.version (any other is refused)
+#   https://emscripten.org/docs/getting_started/downloads.html
 #
 # Quick start:
 #   source /path/to/emsdk/emsdk_env.sh   # activate Emscripten in your shell
@@ -11,11 +12,14 @@
 #   cd cpp && make rebuild              # force clean rebuild (fixes stale artifacts)
 #   npm run dev                         # Vite serves the .wasm from /public/
 
-EMCC     := emcc
+# em++, not emcc: since emsdk 6.0.6 emcc no longer links libc++ for C++ inputs.
+EMXX     := em++
 # Pinned Emscripten version. `.github/workflows/wasm.yml` reads this file and
 # installs exactly this emsdk, which is what makes "committed artifacts match a
 # clean rebuild" a meaningful check — closure output is only reproducible for a
-# pinned toolchain. `make check` warns when the active emcc disagrees.
+# pinned toolchain. Every target that runs em++ goes through check-emsdk-version,
+# which refuses any other version. To move the pin, edit the file, rebuild, and
+# commit the new artifacts with it.
 EMSDK_VERSION_FILE := emsdk.version
 EMSDK_VERSION := $(strip $(shell cat $(EMSDK_VERSION_FILE) 2>/dev/null))
 # Resolve node via the shell (skips directories). Raw PATH lookup after
@@ -91,7 +95,7 @@ CXXFLAGS_COMMON := -std=c++20 -Wall -Wextra -Wconversion -Wsign-conversion \
 # of a byte loop), nontrapping float-to-int (trunc_sat: a NaN or out-of-range
 # float converts to 0 / INT_MIN / INT_MAX instead of trapping) and sign
 # extension - is implied by SIMD128: every engine that ships v128 ships all
-# three, and emsdk 4 turns them on by default. They are spelled out so the floor
+# three, and emsdk 4+ turns them on by default. They are spelled out so the floor
 # is explicit and the loader's probe (isWasmSimdSupported in loadEngine.ts) can
 # be kept in step with it.
 WASM_CXXFLAGS := $(CXXFLAGS_COMMON) -msimd128 -mbulk-memory -mnontrapping-fptoint \
@@ -169,7 +173,6 @@ TEST_CXXFLAGS := $(CXXFLAGS_COMMON)
 # -O3 like the release build, so the optimiser sees what it sees in production.
 # `.cjs` because the repo's package.json is "type": "module" and the Node glue
 # is CommonJS.
-EMXX          := em++
 EMTEST_FLAGS  := $(WASM_CXXFLAGS) -O3 -s ENVIRONMENT=node -s ALLOW_MEMORY_GROWTH=1
 SIMD_TEST_JS  := tests/test_engine_simd.cjs
 PARITY_JS     := tests/simd_parity.cjs
@@ -186,7 +189,12 @@ all: release
 # Force a clean rebuild. Use this when make reports "Nothing to be done" but
 # public/chromashift_engine.{js,wasm} are still stale (committed artifacts newer
 # than sources, equal checkout mtimes, or a previous emcc version).
-rebuild: clean release
+#
+# Sequential sub-makes behind the pin check: `clean` deletes the committed
+# artifacts, so it must not run when the active toolchain cannot rebuild them.
+rebuild: check-emsdk-version
+	@$(MAKE) --no-print-directory clean
+	@$(MAKE) --no-print-directory release
 
 # Two-phase build so `make -j` cannot race: ensure-* may delete OUT_JS/OUT_WASM,
 # then a nested make re-evaluates whether the outputs need compiling.
@@ -202,6 +210,9 @@ _build: ensure-mode ensure-flags
 	@$(MAKE) --no-print-directory $(OUT_JS) CS_BUILD_MODE=$(CS_BUILD_MODE)
 
 codegen: $(GEN_HDRS)
+
+# Both may delete the committed artifacts, so the toolchain is checked first.
+ensure-mode ensure-flags: check-emsdk-version
 
 # Invalidate artifacts when switching release ↔ debug.
 ensure-mode:
@@ -219,7 +230,7 @@ ensure-mode:
 # not pass for a fresh one.
 ensure-flags:
 	@printf '%s\n' \
-	  "EMCC_VERSION=$$($(EMCC) -dumpversion 2>/dev/null || echo unavailable)" \
+	  "EMSDK_VERSION=$(EMSDK_VERSION)" \
 	  "EXPORTED_FUNCS=$(EXPORTED_FUNCS)" \
 	  "EMFLAGS_RELEASE=$(EMFLAGS_RELEASE)" \
 	  "EMFLAGS_DEBUG=$(EMFLAGS_DEBUG)" \
@@ -262,10 +273,8 @@ CS_EMFLAGS = $(if $(filter debug,$(CS_BUILD_MODE)),$(EMFLAGS_DEBUG),$(EMFLAGS_RE
 
 # Grouped target (&:) so -j does not run emcc twice for the dual outputs.
 # Also depends on Makefile so editing this file forces a rebuild.
-$(OUT_JS) $(OUT_WASM) &: $(SRCS) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile
-	@command -v $(EMCC) >/dev/null 2>&1 || \
-	  (echo "❌  emcc not found — run: source /path/to/emsdk/emsdk_env.sh" && exit 1)
-	$(EMCC) $(SRCS) $(CS_EMFLAGS) -o $(OUT_JS)
+$(OUT_JS) $(OUT_WASM) &: $(SRCS) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile $(EMSDK_VERSION_FILE) | check-emsdk-version
+	$(EMXX) $(SRCS) $(CS_EMFLAGS) -o $(OUT_JS)
 	@echo "✅  WASM build complete ($(if $(filter debug,$(CS_BUILD_MODE)),debug,release)):"
 	@echo "     $(OUT_JS)"
 	@echo "     $(OUT_WASM)"
@@ -277,25 +286,30 @@ clean:
 	  $(SELFTEST_ASAN_JS) $(SELFTEST_ASAN_JS:.cjs=.wasm) \
 	  $(SELFTEST_BIN) $(MODE_STAMP) $(FLAGS_STAMP) $(FLAGS_STAMP).new
 
-check:
-	@command -v $(EMCC) >/dev/null 2>&1 || \
-	  (echo "❌  emcc not found — run: source /path/to/emsdk/emsdk_env.sh" && exit 1)
-	@echo "✅  emcc found: $$($(EMCC) --version | head -1)"
-	@$(MAKE) --no-print-directory check-emsdk-version
+check: check-emsdk-version
+	@echo "✅  emsdk matches the pin in cpp/$(EMSDK_VERSION_FILE): $(EMSDK_VERSION)"
 
-# Compare the active emcc against cpp/emsdk.version. A warning, not an error:
-# a local mismatch is usually fine, but it explains a surprising artifact diff.
+# Refuse any em++ but the one pinned in cpp/emsdk.version; silent when it matches.
+# An error, not a warning: closure and Binaryen output differs between emsdk
+# versions, so a mismatched build rewrites the committed public/chromashift_engine.*
+# with bytes CI then reports as stale. Targets that build a file take this as an
+# order-only prerequisite (it is phony, so a normal one would rebuild them every
+# time) and depend on the version file itself, so moving the pin rebuilds them.
 check-emsdk-version:
 	@if [ -z "$(EMSDK_VERSION)" ]; then \
-	  echo "⚠️   $(EMSDK_VERSION_FILE) missing — cannot verify the emsdk pin"; \
-	  exit 0; \
+	  echo "❌  cpp/$(EMSDK_VERSION_FILE) is missing or empty — no emsdk version to build with"; \
+	  exit 1; \
 	fi; \
-	active=$$($(EMCC) -dumpversion 2>/dev/null); \
-	if [ "$$active" = "$(EMSDK_VERSION)" ]; then \
-	  echo "✅  emsdk matches the pin in $(EMSDK_VERSION_FILE): $(EMSDK_VERSION)"; \
-	else \
-	  echo "⚠️   emsdk $$active does not match the pin in $(EMSDK_VERSION_FILE) ($(EMSDK_VERSION))."; \
-	  echo "    Committed public/chromashift_engine.* are reproducible only for the pinned version."; \
+	if ! command -v $(EMXX) >/dev/null 2>&1; then \
+	  echo "❌  $(EMXX) not found — install emsdk $(EMSDK_VERSION), then: source /path/to/emsdk/emsdk_env.sh"; \
+	  exit 1; \
+	fi; \
+	active=$$($(EMXX) -dumpversion 2>/dev/null); \
+	if [ "$$active" != "$(EMSDK_VERSION)" ]; then \
+	  echo "❌  emsdk $${active:-(unknown version)} is active, but cpp/$(EMSDK_VERSION_FILE) pins $(EMSDK_VERSION)."; \
+	  echo "    From your emsdk checkout: ./emsdk install $(EMSDK_VERSION) && ./emsdk activate $(EMSDK_VERSION)"; \
+	  echo "    then: source ./emsdk_env.sh"; \
+	  exit 1; \
 	fi
 
 $(TEST_BIN): $(SRCS) $(TEST_SRC) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS)
@@ -361,10 +375,10 @@ ASAN_EMFLAGS := $(WASM_CXXFLAGS) -O1 -g $(SANITIZE_FLAGS_WASM) -s ENVIRONMENT=no
 SIMD_ASAN_JS   := tests/test_engine_simd_asan.cjs
 PARITY_ASAN_JS := tests/simd_parity_asan.cjs
 
-$(SIMD_ASAN_JS): $(SRCS) $(TEST_SRC) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile
+$(SIMD_ASAN_JS): $(SRCS) $(TEST_SRC) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile $(EMSDK_VERSION_FILE) | check-emsdk-version
 	$(EMXX) $(ASAN_EMFLAGS) -Werror $(SRCS) $(TEST_SRC) -o $@
 
-$(PARITY_ASAN_JS): $(SRCS) $(PARITY_SRCS) $(PARITY_HDRS) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile
+$(PARITY_ASAN_JS): $(SRCS) $(PARITY_SRCS) $(PARITY_HDRS) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile $(EMSDK_VERSION_FILE) | check-emsdk-version
 	$(EMXX) $(ASAN_EMFLAGS) -Werror $(SRCS) $(PARITY_SRCS) -o $@
 
 # The same self-test as the host one, for the instrumented wasm build: an
@@ -372,7 +386,7 @@ $(PARITY_ASAN_JS): $(SRCS) $(PARITY_SRCS) $(PARITY_HDRS) $(HEADER) $(INTERNAL_HD
 # would prove nothing about the SIMD paths.
 SELFTEST_ASAN_JS := tests/sanitizer_selftest_asan.cjs
 
-$(SELFTEST_ASAN_JS): $(SELFTEST_SRC) Makefile
+$(SELFTEST_ASAN_JS): $(SELFTEST_SRC) Makefile $(EMSDK_VERSION_FILE) | check-emsdk-version
 	$(EMXX) $(ASAN_EMFLAGS) $(SELFTEST_SRC) -o $@
 
 test-simd-asan: $(SIMD_ASAN_JS) $(PARITY_ASAN_JS) $(SELFTEST_ASAN_JS)
@@ -387,10 +401,10 @@ test-simd-asan: $(SIMD_ASAN_JS) $(PARITY_ASAN_JS) $(SELFTEST_ASAN_JS)
 
 # -Werror always: these only run where emsdk is installed (CI's `wasm` job and
 # local runs), and a SIMD-only warning has nowhere else to fail.
-$(SIMD_TEST_JS): $(SRCS) $(TEST_SRC) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile
+$(SIMD_TEST_JS): $(SRCS) $(TEST_SRC) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile $(EMSDK_VERSION_FILE) | check-emsdk-version
 	$(EMXX) $(EMTEST_FLAGS) -Werror $(SRCS) $(TEST_SRC) -o $@
 
-$(PARITY_JS): $(SRCS) $(PARITY_SRCS) $(PARITY_HDRS) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile
+$(PARITY_JS): $(SRCS) $(PARITY_SRCS) $(PARITY_HDRS) $(HEADER) $(INTERNAL_HDRS) $(GEN_HDRS) Makefile $(EMSDK_VERSION_FILE) | check-emsdk-version
 	$(EMXX) $(EMTEST_FLAGS) -Werror $(SRCS) $(PARITY_SRCS) -o $@
 
 test-simd: $(SIMD_TEST_JS)

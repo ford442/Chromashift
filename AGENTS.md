@@ -721,7 +721,7 @@ Chromashift has three test tiers. CI runs them on every push/PR: `.github/workfl
 |-----|----------------|
 | `host-tests` | `npm run test:cpp:werror` (g++, no emsdk) |
 | `sanitizers` | `make -C cpp test-sanitizer-selftest`, `npm run test:cpp:asan`, then (with the pinned emsdk) `npm run test:cpp:simd:asan`. Also runs nightly (`schedule`), as does the whole workflow |
-| `wasm` | installs the emsdk pinned in `cpp/emsdk.version` + `make -C cpp check` (pin) + `make -C cpp verify-exports` + `npm run test:cpp:simd` (`-Werror`) + `make -C cpp compile-commands` and `npm run check:compile-commands -- --require-wasm` (every `cpp/**/*.cpp` is a database entry; engine entries are wasm32 + `-msimd128` + `-ffp-contract=off`) + `npm run build:wasm:force` + `npm run bench:wasm -- --assert` + fails if `public/chromashift_engine.{js,wasm}` or `cpp/*_table.h` differ from the clean rebuild |
+| `wasm` | installs the emsdk pinned in `cpp/emsdk.version` + `make -C cpp check` (pin) + a check that a mismatched emsdk is refused with the artifacts untouched + `make -C cpp verify-exports` + `npm run test:cpp:simd` (`-Werror`) + `make -C cpp compile-commands` and `npm run check:compile-commands -- --require-wasm` (every `cpp/**/*.cpp` is a database entry; engine entries are wasm32 + `-msimd128` + `-ffp-contract=off`) + `npm run build:wasm:force` + `npm run bench:wasm -- --assert` + fails if `public/chromashift_engine.{js,wasm}` or `cpp/*_table.h` differ from the clean rebuild |
 
 WebGPU E2E runs in the `chromium-webgpu` Playwright project with
 `--enable-unsafe-webgpu` plus the SwiftShader Vulkan flags (see
@@ -812,5 +812,5 @@ Frontend-only project — no backend/database/services to run. Standard commands
   displayed corpus requires outbound network access to that host. Drag-and-drop local images
   work offline.
 - **WASM engine is optional:** `npm run build:wasm` needs Emscripten (not installed by
-  default). Without it the TypeScript engine is used automatically — no action needed for
+  default) at exactly the version in `cpp/emsdk.version`; the Makefile refuses any other. Without it the TypeScript engine is used automatically — no action needed for
   normal dev/test/build.

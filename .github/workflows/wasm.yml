@@ -104,6 +104,18 @@ jobs:
       - name: Verify the installed emsdk matches the pin
         run: make -C cpp check
 
+      # The pin is only worth having if a mismatch fails, and fails before the
+      # build deletes the committed artifacts it cannot reproduce.
+      - name: A mismatched emsdk is refused and leaves the artifacts alone
+        run: |
+          for target in release rebuild; do
+            if make -C cpp "$target" EMSDK_VERSION=0.0.0; then
+              echo "::error::make $target accepted an emsdk that does not match the pin"
+              exit 1
+            fi
+          done
+          git diff --exit-code --stat -- public/chromashift_engine.js public/chromashift_engine.wasm
+
       - name: Verify export list matches header
         run: make -C cpp verify-exports
 

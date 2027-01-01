@@ -412,12 +412,14 @@ integer-sum rewrite applies to both.)
    source ./emsdk_env.sh   # add emcc to PATH
    ```
 
-   `cpp/emsdk.version` is the single source of truth: `.github/workflows/wasm.yml` reads it to install the same toolchain, and `make -C cpp check` warns when the active `emcc` disagrees. Closure output is only reproducible for a pinned version, which is what makes the "committed artifacts match a clean rebuild" check meaningful — building with a different emsdk will show `public/chromashift_engine.*` as spuriously stale.
+   `cpp/emsdk.version` is the single source of truth: `.github/workflows/wasm.yml` reads it to install the same toolchain, and every Makefile target that runs `em++` (the builds, `test-simd`, `test-simd-asan`) refuses any other version before it touches `public/chromashift_engine.*`. Closure output is only reproducible for a pinned version, which is what makes the "committed artifacts match a clean rebuild" check meaningful. Host tests (`npm run test:cpp`) and the app itself need no emsdk.
+
+   To move the pin: edit `cpp/emsdk.version`, install that version, run `npm run build:wasm:force`, `npm run test:cpp:simd`, `npm run test:cpp:simd:asan` and `npm run bench:wasm -- --assert`, and commit the rebuilt artifacts with the new pin.
 
 2. Verify the install:
 
    ```bash
-   emcc --version
+   npm run check:wasm   # passes only when the active em++ is the pinned version
    ```
 
 ### Build targets
@@ -462,7 +464,7 @@ The output lands in `public/` so Vite's dev server and production build both ser
 ### Verify
 
 ```bash
-npm run check:wasm          # checks that emcc is on PATH
+npm run check:wasm          # fails unless the active em++ matches cpp/emsdk.version
 make -C cpp verify-exports  # EXPORTED_FUNCTIONS matches chromashift_engine.h 1:1
 npm run compile-commands && npm run check:compile-commands  # clangd database covers every .cpp, with the build's flags
 npm run test:cpp            # host-side g++ unit tests (band ladder, bulk kernels, durationToDecay)
@@ -556,7 +558,7 @@ earns an export, a per-frame scalar does not (see [Where code runs](#where-code-
 | `-msse2` | **Removed** | Nothing includes `<emmintrin.h>`; the SIMD kernels use `<wasm_simd128.h>` directly, which needs only `-msimd128`. |
 | `-s EXPORTED_FUNCTIONS=[...]` | **Keep — now the only ABI** | Produces `_malloc` / `_free` and every engine entry point. Guarded by `verify-exports`. |
 | `-msimd128` | **Keep — load-bearing** | Enables the hand-written `wasm_simd128.h` kernels (`__wasm_simd128__`). See "SIMD status" below. |
-| `-mbulk-memory -mnontrapping-fptoint -msign-ext` | **Added** | The rest of the feature floor, spelled out (emsdk 4 turns them on by default; every SIMD128 browser ships them). Bulk memory is native `memory.fill` / `memory.copy`; nontrapping float-to-int makes `static_cast<int>(NaN)` convert instead of trap. They make the loader's probe (`missingWasmFeatures()`) a checklist: keep it in step with this flag set. |
+| `-mbulk-memory -mnontrapping-fptoint -msign-ext` | **Added** | The rest of the feature floor, spelled out (emsdk 4+ turns them on by default; every SIMD128 browser ships them). Bulk memory is native `memory.fill` / `memory.copy`; nontrapping float-to-int makes `static_cast<int>(NaN)` convert instead of trap. They make the loader's probe (`missingWasmFeatures()`) a checklist: keep it in step with this flag set. |
 | `-s INCOMING_MODULE_JS_API=["wasmBinary"]` | **Added** | `wasmBinary` is the one option anything passes to the factory (headless renderer, bench script); everything else the glue would read off the argument is dropped. |
 | `-s SAFE_HEAP=1 -s STACK_OVERFLOW_CHECK=2` (debug) | **Added** | Debug-only runtime checks: a misaligned or out-of-range heap access traps at the access; the stack canary is checked on every function entry. |
 | `-flto` (release) | **Added** | Whole-program optimisation across the engine's TUs (`chromashift_engine.cpp`, `motion_flow.cpp`) and libc; part of the drop from 47.2 kB to 33.4 kB of `.wasm`. |
@@ -572,7 +574,8 @@ earns an export, a per-frame scalar does not (see [Where code runs](#where-code-
 
 **Net result:** artifact sizes dropped from 33.9 kB glue + 47.2 kB wasm to 4.9 kB glue +
 33.4 kB wasm; adding `motion_flow.cpp` took the wasm to 39.0 kB, and emmalloc brought it back
-to **34.2 kB** (emsdk 3.1.64). On emsdk 4.0.23 with the feature floor and `INCOMING_MODULE_JS_API` the pair is **3.0 kB glue + 30.9 kB wasm**.
+to **34.2 kB** (emsdk 3.1.64). On emsdk 4.0.23 with the feature floor and `INCOMING_MODULE_JS_API` the pair was 3.0 kB glue + 30.9 kB wasm; on emsdk 7.0.5, with the same flags, it is
+**2.9 kB glue + 31.4 kB wasm**.
 
 ---
 
