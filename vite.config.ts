@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
 interface BuildInfo {
+  version: string
   sha: string
   dirty: boolean
   builtAt: string
@@ -25,6 +26,8 @@ function git(...args: string[]): string | null {
  * stamp says `unknown` and `dirty: true`, so an unidentifiable build can never
  * pass for a clean one. `dirty` counts tracked changes and untracked files that
  * are not gitignored; `dist/`, `node_modules/` and the like are ignored.
+ *
+ * `version` is the package.json version so the UI can show and link versioned paths.
  */
 function resolveBuildInfo(env: NodeJS.ProcessEnv = process.env): BuildInfo {
   const sha = env.BUILD_SHA?.trim() || git('rev-parse', 'HEAD') || 'unknown'
@@ -35,7 +38,8 @@ function resolveBuildInfo(env: NodeJS.ProcessEnv = process.env): BuildInfo {
       : sha === 'unknown' || porcelain === null || porcelain !== ''
   const epoch = Number(env.SOURCE_DATE_EPOCH)
   const builtAt = (Number.isFinite(epoch) && env.SOURCE_DATE_EPOCH ? new Date(epoch * 1000) : new Date()).toISOString()
-  return { sha, dirty, builtAt }
+  const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+  return { version: pkg.version, sha, dirty, builtAt }
 }
 
 const buildInfo = resolveBuildInfo()

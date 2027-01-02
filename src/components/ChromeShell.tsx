@@ -8,6 +8,7 @@ import { MAIN_VIEW_MODES } from '../engine/viewModes';
 import { useCollisionStats, useLiveLuminance, useRenderCpuTiming } from '../engine/telemetryStore';
 import { useRenderCount } from '../debug/renderCounts';
 import type { ChromeShellProps } from './AppUI.types';
+import { VersionSelector } from './VersionSelector';
 
 /**
  * The luminance readout and its slider. While a live source runs, the
@@ -174,6 +175,7 @@ export const ChromeShell = memo(function ChromeShell({
               {engineMode === 'wasm' && wasmAvailable ? '⚡ C++ WASM' : '🔷 TS'}
             </span>
             {performanceHudEnabled && <TelemetryBadge />}
+            <VersionSelector />
           </div>
         </div>
       )}
