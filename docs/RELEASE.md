@@ -10,6 +10,24 @@ with the same result.
 | Staging | https://test.1ink.us/chromashift-staging/ | `test.1ink.us/chromashift-staging` | `chromashift-releases/staging/` |
 | Production | https://test.1ink.us/chromashift/ | `test.1ink.us/chromashift` | `chromashift-releases/production/` |
 
+## Versioned public paths
+
+Stable, selectable versions live under `/chromashift/vX.X.X/` on the same host
+(e.g. `https://go.1ink.us/chromashift/v1.0.0/`). The bare `/chromashift/` path can
+remain a convenience symlink or redirect to the latest.
+
+| Version | Path | Notes |
+|---|---|---|
+| 0.5.0 | `/chromashift/v0.5.0/` | older crop/cr0p build |
+| 1.0.0 | `/chromashift/v1.0.0/` | current Gold Edition |
+| 1.2.0 | `/chromashift/v1.2.0/` | next deploy |
+
+Because `vite.config.ts` sets `base: "./"`, relative assets work under any of these
+subpaths. The VersionSelector in the top bar links to them. When cutting a new
+release, copy the previous live build into its versioned directory before deploying
+the new one (or deploy the new build directly into its versioned path and update the
+bare path symlink).
+
 ## How a deploy works
 
 Each site's path on the server is a **symlink** to one release directory in
@@ -38,11 +56,11 @@ to staging and then to production.
 
 ## Versions and tags
 
-- `package.json` holds the version being released, e.g. `1.0.0`.
-- A release candidate is the tag `v1.0.0-rc.N` on a commit of `main`. Any code
+- `package.json` holds the version being released, e.g. `1.2.0`.
+- A release candidate is the tag `v1.2.0-rc.N` on a commit of `main`. Any code
   change after it means a new commit, a new `rc.N+1` and staging verification again.
-- The final tag `v1.0.0` goes on the same commit as the verified RC. The Release
-  workflow then attaches **that RC's artifact** to `v1.0.0` (no rebuild).
+- The final tag `v1.2.0` goes on the same commit as the verified RC. The Release
+  workflow then attaches **that RC's artifact** to `v1.2.0` (no rebuild).
 - Release notes live in `docs/release-notes/v<X.Y.Z>.md`; RCs and the final
   release use the same file.
 
@@ -51,21 +69,21 @@ to staging and then to production.
 1. On `main`, with every blocking CI and WASM job green on the commit:
    ```bash
    git switch main && git pull
-   git tag -a v1.0.0-rc.1 -m "Chromashift v1.0.0-rc.1"
-   git push origin v1.0.0-rc.1
+   git tag -a v1.2.0-rc.1 -m "Chromashift v1.2.0-rc.1"
+   git push origin v1.2.0-rc.1
    ```
 2. The Release workflow runs on the tag. From a clean checkout it runs
    `rm -rf node_modules dist && npm ci && npm run build` (`SOURCE_DATE_EPOCH` = the
    commit time) and checks `dist/version.json` is the tagged commit with
    `dirty: false`. It then publishes a **prerelease** with:
-   - `chromashift-v1.0.0-rc.1.tar.gz`: `dist/`
+   - `chromashift-v1.2.0-rc.1.tar.gz`: `dist/`
    - `SHA256SUMS`: one line per `dist/` file, then the tarball
    - `build.log` and `sizes.md` (file, bytes, gzip bytes)
 
 ## Deploy to staging, then production
 
 1. **Actions → Deploy → Run workflow**: target `staging`, action `deploy`, release
-   `v1.0.0-rc.1`. The job:
+   `v1.2.0-rc.1`. The job:
    - downloads the artifact and checks it against `SHA256SUMS`;
    - checks `version.json` is the tag's commit and clean;
    - runs `python deploy.py --target staging --dist dist`;
@@ -80,23 +98,23 @@ to staging and then to production.
    against `https://test.1ink.us/chromashift/`.
 4. Tag the final release on the same commit and push it:
    ```bash
-   git tag -a v1.0.0 v1.0.0-rc.1^{commit} -m "Chromashift v1.0.0"
-   git push origin v1.0.0
+   git tag -a v1.2.0 v1.2.0-rc.1^{commit} -m "Chromashift v1.2.0"
+   git push origin v1.2.0
    ```
-   The Release workflow attaches the RC's artifact and manifest to `v1.0.0`.
+   The Release workflow attaches the RC's artifact and manifest to `v1.2.0`.
 
 By hand (same script, same checks): download and unpack the release into `dist/`, then
 ```bash
 grep '  dist/' SHA256SUMS | sha256sum -c --quiet -
 export DEPLOY_USER=… DEPLOY_KEY=~/.ssh/id_ed25519
 python deploy.py --target staging --dist dist
-node scripts/verify-deploy.mjs https://test.1ink.us/chromashift-staging/ --sha "$(git rev-parse v1.0.0-rc.1^{commit})"
+node scripts/verify-deploy.mjs https://test.1ink.us/chromashift-staging/ --sha "$(git rev-parse v1.2.0-rc.1^{commit})"
 ```
 
 ## Verify what is live
 
 ```bash
-curl -s https://test.1ink.us/chromashift/version.json      # sha, dirty: false, builtAt
+curl -s https://test.1ink.us/chromashift/version.json      # sha, dirty: false, builtAt, version
 python deploy.py --target production --list                 # which release the symlink points at
 node scripts/verify-deploy.mjs https://test.1ink.us/chromashift/ --sha <sha>   # needs that release in dist/
 npm run release:smoke -- https://test.1ink.us/chromashift/ --sha <sha> --project release-webgpu --project release-webgl --report
